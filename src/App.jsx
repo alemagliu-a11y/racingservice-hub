@@ -29,7 +29,7 @@ import {
   Users,
   Wrench,
   X
-  } from 'lucide-react';
+} from 'lucide-react';
 
 const STILO_LOGO_PNG_URL = '/icona.png';
 const STORAGE_KEY = 'racingservice_hub_state_v1';
@@ -37,6 +37,7 @@ const SESSION_KEY = 'racingservice_hub_session_v1';
 const NOTIF_MUTED_KEY = 'racingservice_hub_notif_muted_v1';
 const PULL_REFRESH_THRESHOLD = 72;
 
+// Marchio grafico dell'applicazione
 function StiloBrandMark({ className = 'w-10 h-10', alt = 'Stilo Racing Service Hub' }) {
   return (
     <img
@@ -146,20 +147,7 @@ const INITIAL_DATA = {
     'Controllo Preventivo',
     'Da Approfondire in Sede'
   ],
-  operators: [
-    {
-      id: 'OP-INIT-1',
-      name: 'Marco Conti',
-      role: 'Tecnico Elettronica',
-      password: 'demo',
-      birthDate: '',
-      birthPlace: '',
-      residenceAddress: '',
-      mainDocument: '',
-      mainDocumentPhoto: '',
-      extraDocuments: []
-    }
-  ],
+  operators: [],
   catalog: [
     {
       code: 'ART-001',
@@ -312,7 +300,7 @@ function getTripTitle(trip) {
   return trip.rally || 'Rally non specificato';
 }
 
-// Esclude i report di test dai grafici e dalle statistiche d'intervento
+// Esclude i report di test dai grafici e dalle statistiche d'intervento salvo richiesta esplicita
 function flattenTripInterventions(trip, { includeTest = false } = {}) {
   if (!trip) return [];
   if (trip.eventType === 'test') {
@@ -1129,7 +1117,7 @@ function InteractivePieChart({ title, subtitle, data = [] }) {
 // ============================================================================
 
 function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
-  const [mode, setMode] = useState('login');
+  const [mode, setMode] = useState(operators.length > 0 ? 'login' : 'register');
   const [selectedUserId, setSelectedUserId] = useState(() =>
     operators[0] ? operators[0].id : ''
   );
@@ -1418,10 +1406,7 @@ function RacingServiceHubApp() {
         ? parsed.defectTypes
         : INITIAL_DATA.defectTypes,
       outcomes: Array.isArray(parsed.outcomes) ? parsed.outcomes : INITIAL_DATA.outcomes,
-      operators:
-        Array.isArray(parsed.operators) && parsed.operators.length > 0
-          ? parsed.operators
-          : INITIAL_DATA.operators,
+      operators: Array.isArray(parsed.operators) ? parsed.operators : INITIAL_DATA.operators,
       catalog: Array.isArray(parsed.catalog) ? parsed.catalog : INITIAL_DATA.catalog,
       trips: Array.isArray(parsed.trips)
         ? parsed.trips.map((t) => ({
@@ -1631,9 +1616,7 @@ function RacingServiceHubApp() {
   const [selectedTripId, setSelectedTripId] = useState(() =>
     INITIAL_DATA.trips[0]?.id ? INITIAL_DATA.trips[0].id : ''
   );
-  const [selectedOperatorName, setSelectedOperatorName] = useState(
-    INITIAL_DATA.operators[0]?.name || ''
-  );
+  const [selectedOperatorName, setSelectedOperatorName] = useState('');
   const [toastMsg, setToastMsg] = useState('');
   const [chatBanner, setChatBanner] = useState(null);
   const [previewPhotoModal, setPreviewPhotoModal] = useState(null);
@@ -1946,8 +1929,16 @@ function RacingServiceHubApp() {
   }, [data.trips, selectedTripId]);
 
   useEffect(() => {
-    if (!selectedOperatorName && Array.isArray(data.operators) && data.operators.length > 0) {
-      setSelectedOperatorName(data.operators[0].name);
+    const ops = Array.isArray(data.operators) ? data.operators : [];
+    if (ops.length === 0) {
+      if (selectedOperatorName) setSelectedOperatorName('');
+      return;
+    }
+    const exists = ops.some(
+      (op) => String(op.name || '').toLowerCase() === String(selectedOperatorName || '').toLowerCase()
+    );
+    if (!exists) {
+      setSelectedOperatorName(ops[0].name);
     }
   }, [data.operators, selectedOperatorName]);
 
@@ -2120,8 +2111,10 @@ function RacingServiceHubApp() {
     [allInterventions, data.defectTypes]
   );
 
+  // Filtra trasferte e interventi in base all'operatore selezionato nel menu a tendina
   const selectedOperatorTrips = useMemo(() => {
-    const targetOp = String(selectedOperatorName).toLowerCase();
+    const targetOp = String(selectedOperatorName || '').toLowerCase();
+    if (!targetOp) return [];
     return (data.trips || []).filter(
       (t) =>
         (t.operatorName || '').toLowerCase() === targetOp ||
@@ -4801,7 +4794,8 @@ function RacingServiceHubApp() {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
                 <h3 className="text-sm font-black text-slate-900">
-                  Trasferte di {selectedOperatorName} ({selectedOperatorTrips.length})
+                  Report per operatore — {selectedOperatorName || 'Nessun operatore selezionato'} (
+                  {selectedOperatorTrips.length})
                 </h3>
                 {selectedOperatorTrips.length === 0 ? (
                   <p className="text-xs text-slate-400 py-6 text-center">
@@ -4871,8 +4865,8 @@ function RacingServiceHubApp() {
               </div>
 
               <InteractivePieChart
-                title={`Difettosità — ${selectedOperatorName}`}
-                subtitle="Ripartizione interventi dell'operatore (esclusi test)"
+                title={`Difettosità — ${selectedOperatorName || 'Operatore'}`}
+                subtitle="Ripartizione interventi dell'operatore selezionato (esclusi test)"
                 data={selectedOperatorDefectData}
               />
             </div>
