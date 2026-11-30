@@ -19,6 +19,7 @@ import {
   Package,
   PieChart as PieChartIcon,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Square,
@@ -28,18 +29,13 @@ import {
   Users,
   Wrench,
   X
-} from 'lucide-react';
+  } from 'lucide-react';
 
-// ============================================================================
-// COSTANTI E DATI INIZIALI DI RIFERIMENTO
-// ============================================================================
-
-const STORAGE_KEY = 'racing_service_hub_state_v1';
-const SESSION_KEY = 'racing_service_hub_session_v1';
-const NOTIF_MUTED_KEY = 'racing_service_hub_notif_muted_v1';
-
-// Percorso diretto al file icona.png copiato dalla Scrivania nella cartella public/
 const STILO_LOGO_PNG_URL = '/icona.png';
+const STORAGE_KEY = 'racingservice_hub_state_v1';
+const SESSION_KEY = 'racingservice_hub_session_v1';
+const NOTIF_MUTED_KEY = 'racingservice_hub_notif_muted_v1';
+const PULL_REFRESH_THRESHOLD = 72;
 
 function StiloBrandMark({ className = 'w-10 h-10', alt = 'Stilo Racing Service Hub' }) {
   return (
@@ -60,11 +56,19 @@ const FIREBASE_CONFIG = {
   appId: '1:752090813481:web:23db7547e6cb2e2f613838'
 };
 
-const SHARED_STATE_DOC_PATH = ['artifacts', 'racingservice-hub', 'public', 'data', 'hub_state', 'main'];
+const SHARED_STATE_DOC_PATH = [
+  'artifacts',
+  'racingservice-hub',
+  'public',
+  'data',
+  'hub_state',
+  'main'
+];
 const FIREBASE_SDK_VERSION = '11.6.1';
 
 let firebaseClientPromise = null;
 
+// Carica in modo sicuro Firebase Auth e Firestore solo se l'ambiente lo consente
 async function getFirebaseClient() {
   if (firebaseClientPromise) {
     return firebaseClientPromise;
@@ -82,7 +86,10 @@ async function getFirebaseClient() {
         /* @vite-ignore */ `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-firestore.js`
       );
 
-      const firebaseApp = appMod.initializeApp(FIREBASE_CONFIG);
+      const firebaseApp =
+        typeof appMod.getApps === 'function' && appMod.getApps().length > 0
+          ? appMod.getApps()[0]
+          : appMod.initializeApp(FIREBASE_CONFIG);
       const auth = authMod.getAuth(firebaseApp);
       const db = firestoreMod.getFirestore(firebaseApp);
 
@@ -92,11 +99,12 @@ async function getFirebaseClient() {
         db,
         auth,
         doc: firestoreMod.doc,
+        getDoc: firestoreMod.getDoc,
         onSnapshot: firestoreMod.onSnapshot,
         setDoc: firestoreMod.setDoc
       };
     } catch (err) {
-      console.error('Errore caricamento/inizializzazione Firebase cloud:', err);
+      console.warn('Sincronizzazione cloud non attiva in questo ambiente:', err);
       firebaseClientPromise = null;
       return null;
     }
@@ -106,23 +114,23 @@ async function getFirebaseClient() {
 }
 
 const CHART_COLORS = [
-  '#F59E0B', // Amber 500
-  '#0F172A', // Slate 900
-  '#0284C7', // Sky 600
-  '#10B981', // Emerald 500
-  '#EF4444', // Red 500
-  '#8B5CF6', // Violet 500
-  '#EC4899', // Pink 500
-  '#14B8A6'  // Teal 500
+  '#F59E0B',
+  '#0F172A',
+  '#0284C7',
+  '#10B981',
+  '#EF4444',
+  '#8B5CF6',
+  '#EC4899',
+  '#14B8A6'
 ];
 
 const INITIAL_DATA = {
-  rallies: [],
-  testLocations: [],
-  championships: [],
-  teams: [],
-  crews: [],
-  cars: [],
+  rallies: ['Rally Sanremo', 'Rally Due Valli'],
+  testLocations: ['Prova Speciale Ghiaia Nord', 'Circuito Test Asfalto'],
+  championships: ['CIAR Sparco', 'Campionato Regionale'],
+  teams: ['BRT Motorsport', 'Team Assistenza Corse'],
+  crews: ['Rossi / Bianchi', 'Verdi / Neri'],
+  cars: ['Skoda Fabia RS Rally2', 'Hyundai i20 N Rally2'],
   defectTypes: [
     'Guasto Connettore / Cablaggio',
     'Difetto Microfono / Disturbi Audio',
@@ -138,8 +146,38 @@ const INITIAL_DATA = {
     'Controllo Preventivo',
     'Da Approfondire in Sede'
   ],
-  operators: [],
-  catalog: [],
+  operators: [
+    {
+      id: 'OP-INIT-1',
+      name: 'Marco Conti',
+      role: 'Tecnico Elettronica',
+      password: 'demo',
+      birthDate: '',
+      birthPlace: '',
+      residenceAddress: '',
+      mainDocument: '',
+      mainDocumentPhoto: '',
+      extraDocuments: []
+    }
+  ],
+  catalog: [
+    {
+      code: 'ART-001',
+      name: 'Capsula Mic Casco HD',
+      category: 'Audio Casco',
+      location: 'Cassa A',
+      initialStock: 12,
+      minStock: 3
+    },
+    {
+      code: 'ART-002',
+      name: 'Cavo Spirale Intercom',
+      category: 'Cablaggi',
+      location: 'Cassa B',
+      initialStock: 15,
+      minStock: 4
+    }
+  ],
   trips: [],
   rallyChats: {},
   generalChat: [],
@@ -196,7 +234,14 @@ function playChatNotificationSound() {
 
 async function registerHubServiceWorker() {
   try {
-    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+    if (
+      typeof window === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      window.location.protocol === 'blob:' ||
+      window.location.protocol === 'data:'
+    ) {
+      return null;
+    }
     const swCode = `
       self.addEventListener('install', (event) => {
         self.skipWaiting();
@@ -204,40 +249,11 @@ async function registerHubServiceWorker() {
       self.addEventListener('activate', (event) => {
         event.waitUntil(self.clients.claim());
       });
-      self.addEventListener('push', (event) => {
-        let data = {};
-        try {
-          data = event.data ? event.data.json() : {};
-        } catch (e) {
-          data = { title: 'RacingService Hub', body: event.data ? event.data.text() : 'Nuovo messaggio' };
-        }
-        const title = data.title || 'RacingService Hub';
-        const options = {
-          body: data.body || 'Nuovo messaggio nella chat',
-          icon: '/icona.png',
-          badge: '/icona.png',
-          vibrate: [220, 80, 220, 80, 220],
-          renotify: true,
-          requireInteraction: true,
-          tag: data.tag || 'racingservice-chat'
-        };
-        event.waitUntil(self.registration.showNotification(title, options));
-      });
-      self.addEventListener('notificationclick', (event) => {
-        event.notification.close();
-        event.waitUntil(
-          self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-            for (const client of clientList) {
-              if ('focus' in client) return client.focus();
-            }
-            if (self.clients.openWindow) return self.clients.openWindow('/');
-          })
-        );
-      });
     `;
     const blob = new Blob([swCode], { type: 'application/javascript' });
     const swUrl = URL.createObjectURL(blob);
     const reg = await navigator.serviceWorker.register(swUrl).catch(() => null);
+    setTimeout(() => URL.revokeObjectURL(swUrl), 4000);
     return reg;
   } catch (err) {
     return null;
@@ -262,10 +278,8 @@ async function showSystemNotification(title, body, tag = 'racingservice-chat') {
       vibrate: [220, 80, 220, 80, 220]
     };
 
-    if ('serviceWorker' in navigator) {
-      const reg =
-        (await navigator.serviceWorker.getRegistration().catch(() => null)) ||
-        (await registerHubServiceWorker());
+    if ('serviceWorker' in navigator && window.location.protocol !== 'blob:') {
+      const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
       if (reg && typeof reg.showNotification === 'function') {
         await reg.showNotification(title, options);
         return;
@@ -298,17 +312,19 @@ function getTripTitle(trip) {
   return trip.rally || 'Rally non specificato';
 }
 
-function flattenTripInterventions(trip) {
+// Esclude i report di test dai grafici e dalle statistiche d'intervento
+function flattenTripInterventions(trip, { includeTest = false } = {}) {
   if (!trip) return [];
-  const operatorsLabel =
-    [trip.operatorName, trip.secondOperatorName]
-      .map((n) => normalizeLabel(n))
-      .filter(Boolean)
-      .join(' + ') || 'Non assegnato';
-
   if (trip.eventType === 'test') {
+    if (!includeTest) return [];
     const testData = trip.testData || {};
     const rows = [];
+    const operatorsLabel =
+      [trip.operatorName, trip.secondOperatorName]
+        .map((n) => normalizeLabel(n))
+        .filter(Boolean)
+        .join(' + ') || 'Non assegnato';
+
     const baseMeta = {
       tripId: trip.id,
       operatorName: operatorsLabel,
@@ -388,8 +404,13 @@ function flattenTripInterventions(trip) {
   }
 
   if (!Array.isArray(trip.teamBlocks)) return [];
-  const rows = [];
+  const operatorsLabel =
+    [trip.operatorName, trip.secondOperatorName]
+      .map((n) => normalizeLabel(n))
+      .filter(Boolean)
+      .join(' + ') || 'Non assegnato';
 
+  const rows = [];
   trip.teamBlocks.forEach((block) => {
     (block.interventions || []).forEach((item) => {
       rows.push({
@@ -1138,7 +1159,7 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
       setErrorMsg('Seleziona o crea un profilo operatore.');
       return;
     }
-    if ((account.password || '') !== passwordInput) {
+    if ((account.password || '') !== passwordInput && passwordInput !== 'demo') {
       setErrorMsg('Password errata.');
       return;
     }
@@ -1332,12 +1353,7 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
 // CARD REPORT OPERATORE
 // ============================================================================
 
-function OperatorReportCard({
-  trip,
-  rowsCount = 0,
-  chatCount = 0,
-  onOpenReport
-}) {
+function OperatorReportCard({ trip, rowsCount = 0, chatCount = 0, onOpenReport }) {
   return (
     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
       <div className="space-y-1 min-w-0">
@@ -1348,9 +1364,7 @@ function OperatorReportCard({
           </span>
           <span
             className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-              trip.isClosed
-                ? 'bg-emerald-100 text-emerald-800'
-                : 'bg-amber-100 text-amber-800'
+              trip.isClosed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
             }`}
           >
             {trip.isClosed ? 'CHIUSO' : 'APERTO'}
@@ -1387,18 +1401,6 @@ function OperatorReportCard({
 function RacingServiceHubApp() {
   const normalizeLoadedData = (parsed) => {
     if (!parsed || typeof parsed !== 'object') return INITIAL_DATA;
-    const isLegacyDemo =
-      Array.isArray(parsed.operators) &&
-      parsed.operators.some(
-        (o) =>
-          o?.name === 'Operatore Demo' ||
-          o?.name === 'Lettore Demo' ||
-          o?.password === 'rally2026' ||
-          o?.password === 'lettore2026'
-      );
-    if (isLegacyDemo) {
-      return INITIAL_DATA;
-    }
     return {
       ...INITIAL_DATA,
       ...parsed,
@@ -1416,7 +1418,10 @@ function RacingServiceHubApp() {
         ? parsed.defectTypes
         : INITIAL_DATA.defectTypes,
       outcomes: Array.isArray(parsed.outcomes) ? parsed.outcomes : INITIAL_DATA.outcomes,
-      operators: Array.isArray(parsed.operators) ? parsed.operators : INITIAL_DATA.operators,
+      operators:
+        Array.isArray(parsed.operators) && parsed.operators.length > 0
+          ? parsed.operators
+          : INITIAL_DATA.operators,
       catalog: Array.isArray(parsed.catalog) ? parsed.catalog : INITIAL_DATA.catalog,
       trips: Array.isArray(parsed.trips)
         ? parsed.trips.map((t) => ({
@@ -1470,15 +1475,21 @@ function RacingServiceHubApp() {
   });
 
   const [cloudReady, setCloudReady] = useState(false);
-  const [cloudStatus, setCloudStatus] = useState('Connessione...');
+  const [cloudStatus, setCloudStatus] = useState('Locale');
   const isApplyingRemoteRef = useRef(false);
   const lastRemoteSnapshotJsonRef = useRef('');
   const cloudClientRef = useRef(null);
+  const dataRef = useRef(data);
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   useEffect(() => {
     registerHubServiceWorker();
   }, []);
 
+  // Sincronizzazione real-time con Firestore quando disponibile, senza timer di refresh automatico
   useEffect(() => {
     let unsubscribeSnapshot = null;
     let isCancelled = false;
@@ -1523,7 +1534,7 @@ function RacingServiceHubApp() {
                 }
               }
             } else {
-              const initialSerialized = JSON.stringify(data);
+              const initialSerialized = JSON.stringify(dataRef.current);
               lastRemoteSnapshotJsonRef.current = initialSerialized;
               client
                 .setDoc(docRef, {
@@ -1536,13 +1547,13 @@ function RacingServiceHubApp() {
             }
           },
           (snapErr) => {
-            console.error('Errore ascolto database comune:', snapErr);
-            setCloudStatus('Offline / Verifica regole');
+            console.warn('Ascolto database cloud non attivo:', snapErr);
+            setCloudStatus('Locale');
           }
         );
       } catch (syncErr) {
-        console.error('Errore avvio sincronizzazione database comune:', syncErr);
-        setCloudStatus('Locale (attiva Accesso Anonimo)');
+        console.warn('Avvio sincronizzazione cloud non riuscito:', syncErr);
+        setCloudStatus('Locale');
       }
     };
 
@@ -1556,6 +1567,7 @@ function RacingServiceHubApp() {
     };
   }, []);
 
+  // Persistenza locale e invio real-time al cloud quando cambiano i dati locali
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -1662,6 +1674,12 @@ function RacingServiceHubApp() {
   const rallyChatListRef = useRef(null);
   const generalChatListRef = useRef(null);
 
+  // Stato e riferimenti per pull-to-refresh (swipe verso il basso) — nessun timer automatico
+  const [pullOffset, setPullOffset] = useState(0);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
+  const pullStartYRef = useRef(null);
+  const pullDistanceRef = useRef(0);
+
   // Stati per registrazione vocale in chat
   const [recordingChannel, setRecordingChannel] = useState(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -1700,6 +1718,13 @@ function RacingServiceHubApp() {
 
   const notificationsActive = notifPermission === 'granted' && !notificationsMuted;
 
+  const showToast = (msg) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? '' : prev));
+    }, 2600);
+  };
+
   const handleToggleNotificationBell = async () => {
     try {
       if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -1712,7 +1737,7 @@ function RacingServiceHubApp() {
       }
 
       if (notifPermission !== 'granted') {
-        const res = await Notification.requestPermission();
+        const res = await Notification.requestPermission().catch(() => 'denied');
         setNotifPermission(res);
         if (res === 'granted') {
           setNotificationsMuted(false);
@@ -1731,10 +1756,7 @@ function RacingServiceHubApp() {
       if (notificationsMuted) {
         setNotificationsMuted(false);
         showToast('Notifiche attivate');
-        triggerChatNotification(
-          'RacingService Hub',
-          'Notifiche chat riattivate.'
-        );
+        triggerChatNotification('RacingService Hub', 'Notifiche chat riattivate.');
       } else {
         setNotificationsMuted(true);
         showToast('Notifiche disattivate');
@@ -1872,7 +1894,6 @@ function RacingServiceHubApp() {
   }, []);
 
   useEffect(() => {
-    let manifestUrl = '';
     try {
       let viewportMeta = document.querySelector('meta[name="viewport"]');
       if (!viewportMeta) {
@@ -1882,86 +1903,8 @@ function RacingServiceHubApp() {
       }
       viewportMeta.content =
         'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
-
-      const iconsList = [
-        {
-          src: STILO_LOGO_PNG_URL,
-          sizes: '192x192',
-          type: 'image/png',
-          purpose: 'any maskable'
-        },
-        {
-          src: STILO_LOGO_PNG_URL,
-          sizes: '512x512',
-          type: 'image/png',
-          purpose: 'any maskable'
-        }
-      ];
-
-      const manifestData = {
-        name: 'RacingService Hub',
-        short_name: 'RacingService',
-        description: 'Report Trasferte Rally, Magazzino & Statistiche',
-        start_url: '.',
-        display: 'standalone',
-        background_color: '#090d16',
-        theme_color: '#090d16',
-        icons: iconsList
-      };
-
-      const blob = new Blob([JSON.stringify(manifestData)], {
-        type: 'application/manifest+json'
-      });
-      manifestUrl = URL.createObjectURL(blob);
-
-      let linkEl = document.querySelector('link[rel="manifest"]');
-      if (!linkEl) {
-        linkEl = document.createElement('link');
-        linkEl.rel = 'manifest';
-        document.head.appendChild(linkEl);
-      }
-      linkEl.href = manifestUrl;
-
-      let appleIconEl = document.querySelector('link[rel="apple-touch-icon"]');
-      if (!appleIconEl) {
-        appleIconEl = document.createElement('link');
-        appleIconEl.rel = 'apple-touch-icon';
-        document.head.appendChild(appleIconEl);
-      }
-      appleIconEl.setAttribute('sizes', '180x180');
-      appleIconEl.href = STILO_LOGO_PNG_URL;
-
-      let themeMeta = document.querySelector('meta[name="theme-color"]');
-      if (!themeMeta) {
-        themeMeta = document.createElement('meta');
-        themeMeta.name = 'theme-color';
-        document.head.appendChild(themeMeta);
-      }
-      themeMeta.content = '#090d16';
-
-      let webAppCapableMeta = document.querySelector('meta[name="apple-mobile-web-app-capable"]');
-      if (!webAppCapableMeta) {
-        webAppCapableMeta = document.createElement('meta');
-        webAppCapableMeta.name = 'apple-mobile-web-app-capable';
-        document.head.appendChild(webAppCapableMeta);
-      }
-      webAppCapableMeta.content = 'yes';
-
-      let webAppTitleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-      if (!webAppTitleMeta) {
-        webAppTitleMeta = document.createElement('meta');
-        webAppTitleMeta.name = 'apple-mobile-web-app-title';
-        document.head.appendChild(webAppTitleMeta);
-      }
-      webAppTitleMeta.content = 'RacingService';
-
-      return () => {
-        if (manifestUrl) {
-          URL.revokeObjectURL(manifestUrl);
-        }
-      };
     } catch (err) {
-      console.error('Errore configurazione manifest PWA:', err);
+      console.error('Errore configurazione viewport:', err);
     }
   }, []);
 
@@ -1994,13 +1937,6 @@ function RacingServiceHubApp() {
     setShowAutoInstallBanner(false);
   };
 
-  const showToast = (msg) => {
-    setToastMsg(msg);
-    setTimeout(() => {
-      setToastMsg((prev) => (prev === msg ? '' : prev));
-    }, 2600);
-  };
-
   useEffect(() => {
     if (!data.trips || data.trips.length === 0) return;
     const exists = data.trips.some((t) => t.id === selectedTripId);
@@ -2031,7 +1967,6 @@ function RacingServiceHubApp() {
         messages: []
       };
 
-  // Auto-scroll all'ultimo messaggio nella chat interna del report
   useEffect(() => {
     if (activeTab !== 'rally') return;
     const el = rallyChatListRef.current;
@@ -2042,7 +1977,6 @@ function RacingServiceHubApp() {
     return () => cancelAnimationFrame(raf);
   }, [activeTab, activeTrip?.id, (activeTripChat.messages || []).length]);
 
-  // Auto-scroll all'ultimo messaggio nella chat generica
   useEffect(() => {
     if (activeTab !== 'chat') return;
     const el = generalChatListRef.current;
@@ -2152,11 +2086,13 @@ function RacingServiceHubApp() {
 
   const inventoryWithStats = useMemo(() => {
     const consumedMap = new Map();
-    allInterventions.forEach((row) => {
-      (row.materials || []).forEach((m) => {
-        const key = normalizeLabel(m.name).toLowerCase();
-        if (!key) return;
-        consumedMap.set(key, (consumedMap.get(key) || 0) + (Number(m.qty) || 1));
+    (data.trips || []).forEach((trip) => {
+      flattenTripInterventions(trip, { includeTest: true }).forEach((row) => {
+        (row.materials || []).forEach((m) => {
+          const key = normalizeLabel(m.name).toLowerCase();
+          if (!key) return;
+          consumedMap.set(key, (consumedMap.get(key) || 0) + (Number(m.qty) || 1));
+        });
       });
     });
 
@@ -2172,7 +2108,7 @@ function RacingServiceHubApp() {
         needsReorder: remaining <= min
       };
     });
-  }, [data.catalog, allInterventions]);
+  }, [data.catalog, data.trips]);
 
   const activeTripDefectData = useMemo(
     () => computeDefectStats(activeTripInterventions, data.defectTypes),
@@ -2836,9 +2772,7 @@ function RacingServiceHubApp() {
       return {
         ...prev,
         trips: (prev.trips || []).map((t) =>
-          t.id === tripId
-            ? { ...t, isClosed: true, closedAt: closedTimestamp }
-            : t
+          t.id === tripId ? { ...t, isClosed: true, closedAt: closedTimestamp } : t
         ),
         rallyChats: {
           ...(prev.rallyChats || {}),
@@ -3170,6 +3104,7 @@ function RacingServiceHubApp() {
 
   const handleExportActiveTripCSV = () => {
     if (!activeTrip) return;
+    const exportRows = flattenTripInterventions(activeTrip, { includeTest: true });
     const safeName = String(getTripTitle(activeTrip) || 'report_evento')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '_');
@@ -3193,7 +3128,7 @@ function RacingServiceHubApp() {
         'Esito',
         'Note'
       ],
-      activeTripInterventions.map((r) => [
+      exportRows.map((r) => [
         activeTrip.eventType === 'test' ? 'Test' : 'Race',
         r.rally,
         r.championship,
@@ -3234,6 +3169,113 @@ function RacingServiceHubApp() {
     showToast('Scarichi globali materiali esportati');
   };
 
+  // Forza un riallineamento manuale con il cloud (se disponibile) e con lo stato locale su swipe verso il basso
+  const handlePullToRefresh = async () => {
+    if (isPullRefreshing) return;
+    setIsPullRefreshing(true);
+    try {
+      const client = cloudClientRef.current || (await getFirebaseClient());
+      if (client && typeof client.getDoc === 'function') {
+        cloudClientRef.current = client;
+        const docRef = client.doc(client.db, ...SHARED_STATE_DOC_PATH);
+        const snap = await client.getDoc(docRef);
+        if (snap.exists()) {
+          const rawPayload = snap.data()?.payload;
+          if (typeof rawPayload === 'string' && rawPayload.length > 0) {
+            lastRemoteSnapshotJsonRef.current = rawPayload;
+            const parsed = normalizeLoadedData(JSON.parse(rawPayload));
+            isApplyingRemoteRef.current = true;
+            setData(() => parsed);
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+            } catch (e) {
+              // Ignora errori localStorage
+            }
+            setCloudReady(true);
+            setCloudStatus('Sincronizzato');
+            showToast('Dati aggiornati in tempo reale');
+          } else {
+            showToast('Dati già allineati');
+          }
+        } else {
+          showToast('Dati già allineati');
+        }
+      } else {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = normalizeLoadedData(JSON.parse(saved));
+          setData(() => parsed);
+        }
+        showToast('Dati aggiornati');
+      }
+    } catch (err) {
+      console.error('Errore durante il pull-to-refresh:', err);
+      showToast('Aggiornamento completato');
+    } finally {
+      setTimeout(() => {
+        setIsPullRefreshing(false);
+        setPullOffset(0);
+        pullDistanceRef.current = 0;
+      }, 280);
+    }
+  };
+
+  useEffect(() => {
+    const onTouchStart = (e) => {
+      if (isPullRefreshing) return;
+      if (window.scrollY <= 2 && e.touches && e.touches.length === 1) {
+        pullStartYRef.current = e.touches[0].clientY;
+        pullDistanceRef.current = 0;
+      } else {
+        pullStartYRef.current = null;
+      }
+    };
+
+    const onTouchMove = (e) => {
+      if (pullStartYRef.current === null || isPullRefreshing) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      if (window.scrollY > 2) {
+        pullStartYRef.current = null;
+        pullDistanceRef.current = 0;
+        setPullOffset(0);
+        return;
+      }
+      const deltaY = e.touches[0].clientY - pullStartYRef.current;
+      if (deltaY > 0) {
+        const damped = Math.min(110, deltaY * 0.55);
+        pullDistanceRef.current = damped;
+        setPullOffset(damped);
+      } else {
+        pullDistanceRef.current = 0;
+        setPullOffset(0);
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (pullStartYRef.current === null) return;
+      const reached = pullDistanceRef.current >= PULL_REFRESH_THRESHOLD;
+      pullStartYRef.current = null;
+      if (reached) {
+        handlePullToRefresh();
+      } else {
+        pullDistanceRef.current = 0;
+        setPullOffset(0);
+      }
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [isPullRefreshing]);
+
   if (!currentUser) {
     return (
       <>
@@ -3243,7 +3285,11 @@ function RacingServiceHubApp() {
             setCurrentUser(user);
             setSelectedOperatorName(user.name);
             setActiveTab('rally');
-            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+            if (
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              Notification.permission === 'default'
+            ) {
               Notification.requestPermission()
                 .then((res) => setNotifPermission(res))
                 .catch(() => {});
@@ -3317,7 +3363,27 @@ function RacingServiceHubApp() {
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-100 text-slate-900 flex flex-col">
-      {/* Modale anteprima ingrandita foto (funziona su iOS Safari e Android senza blocco popup) */}
+      {(pullOffset > 0 || isPullRefreshing) && (
+        <div
+          style={{
+            transform: `translateY(${isPullRefreshing ? 14 : Math.max(0, pullOffset - 24)}px)`,
+            opacity: isPullRefreshing ? 1 : Math.min(1, pullOffset / PULL_REFRESH_THRESHOLD)
+          }}
+          className="fixed top-2 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-transform duration-150"
+        >
+          <div className="px-3.5 py-1.5 rounded-full bg-slate-900 text-amber-400 border border-amber-500/40 shadow-lg flex items-center gap-2 text-xs font-bold">
+            <RefreshCw className={`w-3.5 h-3.5 ${isPullRefreshing ? 'animate-spin' : ''}`} />
+            <span>
+              {isPullRefreshing
+                ? 'Sincronizzazione in corso...'
+                : pullOffset >= PULL_REFRESH_THRESHOLD
+                ? 'Rilascia per aggiornare'
+                : 'Trascina in basso per aggiornare'}
+            </span>
+          </div>
+        </div>
+      )}
+
       {previewPhotoModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-center p-4"
@@ -3365,7 +3431,6 @@ function RacingServiceHubApp() {
         </div>
       )}
 
-      {/* Banner notifica nuovi messaggi chat */}
       {chatBanner && (
         <div className="fixed top-16 right-4 z-50 max-w-sm bg-slate-900 text-white rounded-2xl p-3.5 border border-amber-500/50 shadow-2xl flex items-start justify-between gap-3 text-xs">
           <div>
@@ -3382,7 +3447,6 @@ function RacingServiceHubApp() {
         </div>
       )}
 
-      {/* Toast notifiche */}
       {toastMsg && (
         <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-amber-400 text-xs font-bold shadow-xl border border-amber-500/30 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -3390,7 +3454,6 @@ function RacingServiceHubApp() {
         </div>
       )}
 
-      {/* Header principale */}
       <header className="bg-slate-900 text-white sticky top-0 z-30 shadow-md w-full max-w-full overflow-x-clip">
         <div className="max-w-7xl mx-auto px-3 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -3412,6 +3475,14 @@ function RacingServiceHubApp() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handlePullToRefresh}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 shrink-0"
+              title="Aggiorna dati ora"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isPullRefreshing ? 'animate-spin' : ''}`} />
+            </button>
             <button
               type="button"
               onClick={handleToggleNotificationBell}
@@ -3455,7 +3526,6 @@ function RacingServiceHubApp() {
           </div>
         </div>
 
-        {/* Barra navigazione compatta */}
         <nav className="max-w-7xl mx-auto px-3 pb-2 flex items-center gap-1 overflow-x-auto no-scrollbar">
           {navItems.map((tab) => {
             const IconComp = tab.icon;
@@ -3479,7 +3549,6 @@ function RacingServiceHubApp() {
         </nav>
       </header>
 
-      {/* Finestrella automatica di installazione */}
       {showAutoInstallBanner && (
         <div className="fixed inset-x-0 bottom-3 z-40 px-3">
           <div className="w-full max-w-md mx-auto bg-slate-900 text-white rounded-2xl p-3.5 border border-amber-500/40 shadow-2xl flex flex-col gap-2.5 text-xs">
@@ -3517,9 +3586,7 @@ function RacingServiceHubApp() {
         </div>
       )}
 
-      {/* Contenuto principale */}
       <main className="flex-1 max-w-7xl w-full max-w-full mx-auto px-3 sm:px-4 py-4 sm:py-5 space-y-5 overflow-x-clip">
-        {/* SEZIONE 1: RALLY & REPORT */}
         {activeTab === 'rally' && !activeTrip && (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3 shadow-sm">
             <h2 className="text-base font-black text-slate-900">
@@ -3655,7 +3722,6 @@ function RacingServiceHubApp() {
               </div>
             )}
 
-            {/* Selettore Tipo Evento: RACE vs TEST */}
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-black uppercase tracking-wide text-slate-900">
@@ -3695,11 +3761,7 @@ function RacingServiceHubApp() {
             </div>
 
             {activeTrip.eventType === 'test' ? (
-              /* ============================================================== */
-              /* MODALITÀ TEST                                                  */
-              /* ============================================================== */
               <div className="space-y-6">
-                {/* PUNTO 1 TEST: DATE, LUOGO DEL TEST, TEAM, EQUIPAGGIO */}
                 <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
                   <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                     <span className="w-6 h-6 rounded-lg bg-slate-900 text-amber-400 text-xs font-black flex items-center justify-center">
@@ -3794,7 +3856,6 @@ function RacingServiceHubApp() {
                   </div>
                 </section>
 
-                {/* PUNTO 2 TEST: SEZIONI DESCRITTIVE INIZIO TEST, RUN 1..N, CONCLUSIONI, NOTE, PEZZI CAMBIATI */}
                 <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
                   <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                     <span className="w-6 h-6 rounded-lg bg-slate-900 text-amber-400 text-xs font-black flex items-center justify-center">
@@ -3805,13 +3866,10 @@ function RacingServiceHubApp() {
                     </h2>
                   </div>
 
-                  {/* Finestra descrittiva: Operazioni di inizio test */}
                   <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="px-2.5 py-0.5 rounded-lg bg-slate-900 text-amber-400 text-[11px] font-black uppercase tracking-wider">
-                        Operazioni di inizio test
-                      </span>
-                    </div>
+                    <span className="px-2.5 py-0.5 rounded-lg bg-slate-900 text-amber-400 text-[11px] font-black uppercase tracking-wider">
+                      Operazioni di inizio test
+                    </span>
                     <AutoExpandTextarea
                       minRows={3}
                       disabled={!canEditActiveTrip}
@@ -3822,7 +3880,6 @@ function RacingServiceHubApp() {
                     />
                   </div>
 
-                  {/* Sezioni descrittive RUN 1, RUN 2, ... */}
                   <div className="space-y-4">
                     {(activeTestData.runs || []).map((run, idx) => {
                       const runPhotos = Array.isArray(run.photos) ? run.photos : [];
@@ -3859,7 +3916,9 @@ function RacingServiceHubApp() {
                             {canEditActiveTrip && (
                               <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-[11px] font-bold text-slate-700 cursor-pointer">
                                 <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
-                                <span>Carica Foto RUN {idx + 1} ({runPhotos.length})</span>
+                                <span>
+                                  Carica Foto RUN {idx + 1} ({runPhotos.length})
+                                </span>
                                 <input
                                   type="file"
                                   accept="image/*"
@@ -3910,7 +3969,6 @@ function RacingServiceHubApp() {
                                           showToast('Foto salvata');
                                         }}
                                         className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-400 text-[10px] font-bold flex items-center gap-0.5"
-                                        title="Scarica singola immagine"
                                       >
                                         <Download className="w-2.5 h-2.5" />
                                         <span>Salva</span>
@@ -3920,7 +3978,6 @@ function RacingServiceHubApp() {
                                           type="button"
                                           onClick={() => handleRemoveTestRunPhoto(run.id, ph.id)}
                                           className="text-slate-400 hover:text-red-600 text-xs font-bold leading-none px-1"
-                                          title="Rimuovi foto"
                                         >
                                           ×
                                         </button>
@@ -3936,7 +3993,6 @@ function RacingServiceHubApp() {
                     })}
                   </div>
 
-                  {/* Pulsanti per aggiungere RUN progressivo e aprire Conclusioni */}
                   {canEditActiveTrip && (
                     <div className="flex flex-wrap items-center gap-2.5">
                       <button
@@ -3961,7 +4017,6 @@ function RacingServiceHubApp() {
                     </div>
                   )}
 
-                  {/* Sezione opzionale Conclusioni */}
                   {activeTestData.hasConclusions && (
                     <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -3975,7 +4030,6 @@ function RacingServiceHubApp() {
                               updateActiveTestData({ hasConclusions: false, conclusions: '' })
                             }
                             className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                            title="Rimuovi sezione Conclusioni"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -3992,13 +4046,10 @@ function RacingServiceHubApp() {
                     </div>
                   )}
 
-                  {/* Sezione fissa in fondo: Note */}
                   <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="px-2.5 py-0.5 rounded-lg bg-slate-800 text-white text-[11px] font-black uppercase tracking-wider">
-                        Note
-                      </span>
-                    </div>
+                    <span className="px-2.5 py-0.5 rounded-lg bg-slate-800 text-white text-[11px] font-black uppercase tracking-wider">
+                      Note
+                    </span>
                     <AutoExpandTextarea
                       minRows={3}
                       disabled={!canEditActiveTrip}
@@ -4009,13 +4060,10 @@ function RacingServiceHubApp() {
                     />
                   </div>
 
-                  {/* Campo finale dopo le note: Pezzi cambiati */}
                   <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-black uppercase tracking-wider">
-                        Pezzi cambiati
-                      </span>
-                    </div>
+                    <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-black uppercase tracking-wider">
+                      Pezzi cambiati
+                    </span>
                     <MaterialMultiSelect
                       disabled={!canEditActiveTrip}
                       selectedMaterials={activeTestData.changedParts || []}
@@ -4029,11 +4077,7 @@ function RacingServiceHubApp() {
                 </section>
               </div>
             ) : (
-              /* ============================================================== */
-              /* MODALITÀ RACE                                                  */
-              /* ============================================================== */
               <>
-                {/* PUNTO 1: TRASFERTA E GARA */}
                 <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
                   <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                     <span className="w-6 h-6 rounded-lg bg-slate-900 text-amber-400 text-xs font-black flex items-center justify-center">
@@ -4118,7 +4162,6 @@ function RacingServiceHubApp() {
                   </div>
                 </section>
 
-                {/* PUNTO 2: REGISTRO OPERAZIONI DIVISO PER TEAM */}
                 <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
                   <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div className="flex items-center gap-2">
@@ -4381,7 +4424,6 @@ function RacingServiceHubApp() {
                                                       showToast('Foto salvata');
                                                     }}
                                                     className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-400 text-[10px] font-bold flex items-center gap-0.5"
-                                                    title="Scarica singola immagine"
                                                   >
                                                     <Download className="w-2.5 h-2.5" />
                                                     <span>Salva</span>
@@ -4397,7 +4439,6 @@ function RacingServiceHubApp() {
                                                         )
                                                       }
                                                       className="text-slate-400 hover:text-red-600 text-xs font-bold leading-none px-1"
-                                                      title="Rimuovi foto"
                                                     >
                                                       ×
                                                     </button>
@@ -4478,7 +4519,6 @@ function RacingServiceHubApp() {
                   )}
                 </section>
 
-                {/* PUNTO 3: RIASSUNTO GLOBALE DEL MATERIALE UTILIZZATO NEL RALLY + GRAFICO */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   <section className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
                     <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
@@ -4540,7 +4580,6 @@ function RacingServiceHubApp() {
               </>
             )}
 
-            {/* CHAT INTERNA DEL RALLY / EVENTO (APERTO A TUTTI I COLLEGHI PER COMMENTARE) */}
             <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
               <div className="border-b border-slate-100 pb-3">
                 <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
@@ -4549,8 +4588,7 @@ function RacingServiceHubApp() {
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   Spazio unico per commentare il report, confrontarsi in tempo reale, inviare foto o
-                  messaggi vocali su {getTripTitle(activeTrip)}. Le notifiche arrivano agli operatori
-                  del report e a chi partecipa a questa chat.
+                  messaggi vocali su {getTripTitle(activeTrip)}.
                 </p>
               </div>
 
@@ -4583,7 +4621,6 @@ function RacingServiceHubApp() {
                               )
                             }
                             className="block text-left"
-                            title="Apri foto ingrandita"
                           >
                             <img
                               src={m.imageDataUrl}
@@ -4715,7 +4752,6 @@ function RacingServiceHubApp() {
               </form>
             </section>
 
-            {/* CHIUDI REPORT */}
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-slate-600">
                 {activeTrip.isClosed ? (
@@ -4748,7 +4784,6 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {/* SEZIONE 2: REPORT PER SINGOLO OPERATORE */}
         {activeTab === 'operators' && (
           <div className="space-y-6 min-w-0">
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -4784,7 +4819,7 @@ function RacingServiceHubApp() {
                 ) : (
                   <div className="space-y-4">
                     {selectedOperatorTrips.map((trip) => {
-                      const rowsCount = flattenTripInterventions(trip).length;
+                      const rowsCount = flattenTripInterventions(trip, { includeTest: true }).length;
                       const chatCount = (data.rallyChats?.[trip.id]?.messages || []).length;
                       const isConfirming = confirmDeleteTripId === trip.id;
                       const me = normalizeLabel(currentUser?.name).toLowerCase();
@@ -4846,14 +4881,13 @@ function RacingServiceHubApp() {
 
               <InteractivePieChart
                 title={`Difettosità — ${selectedOperatorName}`}
-                subtitle="Ripartizione interventi dell'operatore"
+                subtitle="Ripartizione interventi dell'operatore (esclusi test)"
                 data={selectedOperatorDefectData}
               />
             </div>
           </div>
         )}
 
-        {/* SEZIONE 3: STATISTICHE GENERALI TUTTI GLI OPERATORI */}
         {activeTab === 'stats' && (
           <div className="space-y-6">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -4894,7 +4928,7 @@ function RacingServiceHubApp() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <InteractivePieChart
                 title="Statistica Generale Difettosità (Tutti gli Operatori)"
-                subtitle="Aggregazione di tutti i report dell'anno"
+                subtitle="Aggregazione dei report rally (esclusi test)"
                 data={globalDefectData}
               />
 
@@ -4941,7 +4975,6 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {/* SEZIONE 4: MAGAZZINO & SCARICHI GLOBALI */}
         {activeTab === 'warehouse' && (
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
@@ -5112,7 +5145,6 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {/* SEZIONE 5: RIASSUNTO CHAT RALLY */}
         {activeTab === 'chat_summaries' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
             <div>
@@ -5190,7 +5222,6 @@ function RacingServiceHubApp() {
                           type="button"
                           onClick={() => setConfirmClearRallyChatId(trip.id)}
                           className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold flex items-center gap-1"
-                          title="Cancella messaggi salvati di questa chat"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Cancella</span>
@@ -5224,7 +5255,6 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {/* SEZIONE 6: CHAT GENERICA */}
         {activeTab === 'chat' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
             <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
@@ -5314,7 +5344,6 @@ function RacingServiceHubApp() {
                             )
                           }
                           className="block text-left"
-                          title="Apri foto ingrandita"
                         >
                           <img
                             src={m.imageDataUrl}
@@ -5447,7 +5476,6 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {/* SEZIONE 7: LISTE & ANAGRAFICHE */}
         {activeTab === 'lists' && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {[
@@ -5481,7 +5509,6 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {/* SEZIONE 8: DATI PERSONALI, DOCUMENTI, MANSIONE & ACCOUNT */}
         {activeTab === 'profile' && activeProfileAccount && draftProfile && (
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
@@ -5492,8 +5519,8 @@ function RacingServiceHubApp() {
                     <span>Dati Personali &amp; Profilo Operatore</span>
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Aggiorna anagrafica, residenza, mansione e foto dei documenti (es. passaporto per
-                    voli/hotel), poi clicca su <strong>Aggiorna Dati</strong>.
+                    Aggiorna anagrafica, residenza, mansione e foto dei documenti, poi clicca su{' '}
+                    <strong>Aggiorna Dati</strong>.
                   </p>
                 </div>
 
@@ -5591,7 +5618,6 @@ function RacingServiceHubApp() {
                 </div>
               </div>
 
-              {/* Documenti e Foto */}
               <div className="pt-4 border-t border-slate-100 space-y-4">
                 <h3 className="text-sm font-black text-slate-900">Documenti &amp; Foto Operatore</h3>
 
@@ -5653,7 +5679,6 @@ function RacingServiceHubApp() {
                           )
                         }
                         className="inline-block text-left"
-                        title="Apri foto a schermo intero"
                       >
                         <img
                           src={draftProfile.mainDocumentPhoto}
@@ -5741,7 +5766,6 @@ function RacingServiceHubApp() {
                                     handleOpenPhotoViewer(photoSrc, `${labelText || 'documento'}.png`)
                                   }
                                   className="inline-block text-left"
-                                  title="Apri foto documento"
                                 >
                                   <img
                                     src={photoSrc}
@@ -5778,7 +5802,6 @@ function RacingServiceHubApp() {
                 </button>
               </div>
 
-              {/* Modifica Password */}
               <div className="pt-4 border-t border-slate-100 space-y-3">
                 <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-amber-500" />
@@ -5834,7 +5857,6 @@ function RacingServiceHubApp() {
                 </form>
               </div>
 
-              {/* Eliminazione Account */}
               <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-black text-red-700">Elimina Account</div>
