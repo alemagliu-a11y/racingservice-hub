@@ -3477,14 +3477,6 @@ function RacingServiceHubApp() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={handlePullToRefresh}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 shrink-0"
-              title="Aggiorna dati ora"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isPullRefreshing ? 'animate-spin' : ''}`} />
-            </button>
-            <button
-              type="button"
               onClick={handleToggleNotificationBell}
               className={`px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1 shrink-0 border transition-colors ${
                 notificationsActive
