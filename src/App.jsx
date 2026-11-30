@@ -3467,9 +3467,8 @@ function RacingServiceHubApp() {
                   {activeProfileAccount?.role || 'Operatore'}
                 </span>
               </div>
-              <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 truncate">
-                Operatore attivo: <strong className="text-slate-200">{currentUser.name}</strong> • DB:{' '}
-                <strong className="text-emerald-300">{cloudStatus}</strong>
+              <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 break-words">
+                Operatore <strong className="text-slate-200">{currentUser.name}</strong>
               </p>
             </div>
           </div>
