@@ -2186,6 +2186,18 @@ function RacingServiceHubApp() {
     return openTrips.find((t) => t.id === selectedTripId) || openTrips[0] || null;
   }, [data.trips, openTrips, selectedTripId, inspectClosedTripId]);
 
+  // Mantiene selectedTripId esplicitamente allineato al report aperto attivo così ogni report resta isolato
+  useEffect(() => {
+    if (inspectClosedTripId) return;
+    if (!activeTrip) {
+      if (selectedTripId) setSelectedTripId('');
+      return;
+    }
+    if (activeTrip.id !== selectedTripId) {
+      setSelectedTripId(activeTrip.id);
+    }
+  }, [activeTrip, inspectClosedTripId, selectedTripId]);
+
   const activeTripChat = activeTrip
     ? data.rallyChats?.[activeTrip.id] || {
         isClosed: false,
@@ -2668,14 +2680,56 @@ function RacingServiceHubApp() {
     changedParts: []
   });
 
+  // Clona in modo profondo una trasferta così ogni report aperto non condivide riferimenti o array con altri report
+  const cloneTripRecord = (tripObj, newId) => {
+    const safeBlocks = Array.isArray(tripObj?.teamBlocks) ? tripObj.teamBlocks : [];
+    const clonedBlocks = safeBlocks.map((b, bIdx) => ({
+      ...b,
+      id: `${newId}-TB-${bIdx + 1}-${Math.floor(Math.random() * 1000)}`,
+      interventions: (Array.isArray(b.interventions) ? b.interventions : []).map((item, iIdx) => ({
+        ...item,
+        id: `${newId}-OPR-${bIdx + 1}-${iIdx + 1}-${Math.floor(Math.random() * 1000)}`,
+        materials: Array.isArray(item.materials)
+          ? item.materials.map((m) => ({ ...m }))
+          : [],
+        photos: Array.isArray(item.photos)
+          ? item.photos.map((p) => ({ ...p }))
+          : []
+      }))
+    }));
+
+    const baseTest = tripObj?.testData || buildDefaultTestData(newId);
+    const clonedTest = {
+      ...baseTest,
+      runs: (Array.isArray(baseTest.runs) && baseTest.runs.length > 0
+        ? baseTest.runs
+        : [{ id: `RUN-${newId}-1`, description: '', photos: [] }]
+      ).map((r, rIdx) => ({
+        ...r,
+        id: `RUN-${newId}-${rIdx + 1}-${Math.floor(Math.random() * 1000)}`,
+        photos: Array.isArray(r.photos) ? r.photos.map((p) => ({ ...p })) : []
+      })),
+      changedParts: Array.isArray(baseTest.changedParts)
+        ? baseTest.changedParts.map((m) => ({ ...m }))
+        : []
+    };
+
+    return {
+      ...tripObj,
+      id: newId,
+      teamBlocks: clonedBlocks,
+      testData: clonedTest
+    };
+  };
+
   const handleCreateNewTrip = () => {
     if (!currentUser) return;
-    const tripId = `TRP-${Date.now()}`;
+    const tripId = `TRP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const defaultRally = data.rallies?.[0] || 'Nuovo Rally';
     const defaultTestLoc = data.testLocations?.[0] || '';
     const defaultChamp = data.championships?.[0] || 'CIAR';
     const todayIso = new Date().toISOString().slice(0, 10);
-    const newTrip = {
+    const rawNewTrip = {
       id: tripId,
       eventType: 'race',
       operatorName: currentUser?.name || selectedOperatorName || 'Operatore',
@@ -2689,13 +2743,13 @@ function RacingServiceHubApp() {
       closedAt: '',
       teamBlocks: [
         {
-          id: `TB-${Date.now()}-1`,
-          team: data.teams?.[0] || '',
-          crew: data.crews?.[0] || '',
-          car: data.cars?.[0] || '',
+          id: `${tripId}-TB-1`,
+          team: '',
+          crew: '',
+          car: '',
           interventions: [
             {
-              id: `OPR-${Date.now()}-1`,
+              id: `${tripId}-OPR-1`,
               target: 'Driver',
               defectType: data.defectTypes?.[0] || 'Configurazione / Aggiornamento / Check',
               problem: '',
@@ -2710,6 +2764,7 @@ function RacingServiceHubApp() {
       ],
       testData: buildDefaultTestData(tripId)
     };
+    const newTrip = cloneTripRecord(rawNewTrip, tripId);
 
     setData((prev) => ({
       ...prev,
@@ -2723,6 +2778,8 @@ function RacingServiceHubApp() {
         }
       }
     }));
+    setConfirmDeleteTripId(null);
+    setConfirmCloseTripId(null);
     setInspectClosedTripId(null);
     setSelectedTripId(newTrip.id);
     setSelectedOperatorName(newTrip.operatorName);
@@ -2732,10 +2789,11 @@ function RacingServiceHubApp() {
 
   const updateActiveTripMeta = (field, val) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         if (field === 'eventType') {
           return {
             ...t,
@@ -2750,10 +2808,11 @@ function RacingServiceHubApp() {
 
   const updateActiveTestData = (updater) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         const currentTest = t.testData || buildDefaultTestData(t.id);
         const nextTest =
           typeof updater === 'function' ? updater(currentTest) : { ...currentTest, ...updater };
@@ -2837,14 +2896,15 @@ function RacingServiceHubApp() {
 
   const handleAddTeamBlock = () => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     const nextBlock = {
-      id: `TB-${Date.now()}`,
+      id: `${targetTripId}-TB-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       team: '',
       crew: '',
       car: '',
       interventions: [
         {
-          id: `OPR-${Date.now()}`,
+          id: `${targetTripId}-OPR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
           target: 'Driver',
           defectType: data.defectTypes?.[0] || 'Configurazione / Aggiornamento / Check',
           problem: '',
@@ -2859,7 +2919,7 @@ function RacingServiceHubApp() {
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) =>
-        t.id === activeTrip.id
+        t.id === targetTripId
           ? { ...t, teamBlocks: [...(t.teamBlocks || []), nextBlock] }
           : t
       )
@@ -2869,10 +2929,11 @@ function RacingServiceHubApp() {
 
   const updateTeamBlockMeta = (blockId, field, val) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         return {
           ...t,
           teamBlocks: (t.teamBlocks || []).map((b) =>
@@ -2885,10 +2946,11 @@ function RacingServiceHubApp() {
 
   const removeTeamBlock = (blockId) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         return {
           ...t,
           teamBlocks: (t.teamBlocks || []).filter((b) => b.id !== blockId)
@@ -2899,8 +2961,9 @@ function RacingServiceHubApp() {
 
   const handleAddInterventionToTeam = (blockId) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     const nextIntervention = {
-      id: `OPR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: `${targetTripId}-OPR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       target: 'Driver',
       defectType: data.defectTypes?.[0] || 'Configurazione / Aggiornamento / Check',
       problem: '',
@@ -2914,7 +2977,7 @@ function RacingServiceHubApp() {
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         return {
           ...t,
           teamBlocks: (t.teamBlocks || []).map((b) =>
@@ -2929,10 +2992,11 @@ function RacingServiceHubApp() {
 
   const updateInterventionField = (blockId, interventionId, field, val) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         return {
           ...t,
           teamBlocks: (t.teamBlocks || []).map((b) => {
@@ -2978,10 +3042,11 @@ function RacingServiceHubApp() {
 
   const removeInterventionFromTeam = (blockId, interventionId) => {
     if (!canEditActiveTrip || !activeTrip) return;
+    const targetTripId = activeTrip.id;
     setData((prev) => ({
       ...prev,
       trips: (prev.trips || []).map((t) => {
-        if (t.id !== activeTrip.id) return t;
+        if (t.id !== targetTripId) return t;
         return {
           ...t,
           teamBlocks: (t.teamBlocks || []).map((b) => {
@@ -3092,6 +3157,10 @@ function RacingServiceHubApp() {
       showToast('Solo gli operatori assegnati alla trasferta possono eliminare il report');
       return;
     }
+
+    const nextOpenTrips = (data.trips || []).filter((t) => t.id !== tripId && !t.isClosed);
+    const fallbackOpenId = nextOpenTrips[0]?.id || '';
+
     setData((prev) => {
       const remainingTrips = (prev.trips || []).filter((t) => t.id !== tripId);
       const nextRallyChats = { ...(prev.rallyChats || {}) };
@@ -3104,8 +3173,9 @@ function RacingServiceHubApp() {
         reportComments: nextComments
       };
     });
+
     if (selectedTripId === tripId) {
-      setSelectedTripId('');
+      setSelectedTripId(fallbackOpenId);
     }
     if (inspectClosedTripId === tripId) {
       setInspectClosedTripId(null);
