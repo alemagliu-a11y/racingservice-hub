@@ -36,7 +36,229 @@ const STILO_LOGO_PNG_URL = '/icona.png';
 const STORAGE_KEY = 'racingservice_hub_state_v1';
 const SESSION_KEY = 'racingservice_hub_session_v1';
 const NOTIF_MUTED_KEY = 'racingservice_hub_notif_muted_v1';
+const VAULT_KEY_SESSION = 'racingservice_hub_vault_key_v1';
 const PULL_REFRESH_THRESHOLD = 72;
+
+// ============================================================================
+// CIFRATURA END-TO-END LATO CLIENT PER DATI SENSIBILI E DOCUMENTI (AES-GCM)
+// ============================================================================
+
+const SENSITIVE_OPERATOR_FIELDS = [
+  'password',
+  'birthDate',
+  'birthPlace',
+  'residenceAddress',
+  'mainDocument',
+  'mainDocumentPhoto',
+  'extraDocuments'
+];
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i += 1) {
+    binary += String.fromCharCode(arr[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function deriveVaultAesKey(secretPassphrase, saltBytes) {
+  if (
+    typeof window === 'undefined' ||
+    !window.crypto ||
+    !window.crypto.subtle ||
+    !secretPassphrase
+  ) {
+    return null;
+  }
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secretPassphrase)),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+  return window.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 150000,
+      hash: 'SHA-256'
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptSensitivePayload(plainObj, secretPassphrase) {
+  const cleanSecret = String(secretPassphrase || '').trim();
+  if (!cleanSecret) {
+    throw new Error('Chiave di cifratura mancante');
+  }
+  const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const aesKey = await deriveVaultAesKey(cleanSecret, salt);
+  if (!aesKey) {
+    throw new Error('Web Crypto non disponibile in questo browser');
+  }
+  const enc = new TextEncoder();
+  const encodedPlain = enc.encode(JSON.stringify(plainObj));
+  const cipherBuffer = await window.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    aesKey,
+    encodedPlain
+  );
+  return {
+    enc: 'AES-GCM-256-PBKDF2',
+    salt: bytesToBase64(salt),
+    iv: bytesToBase64(iv),
+    ct: bytesToBase64(cipherBuffer)
+  };
+}
+
+async function decryptSensitivePayload(cipherBundle, secretPassphrase) {
+  const cleanSecret = String(secretPassphrase || '').trim();
+  if (
+    !cleanSecret ||
+    !cipherBundle ||
+    cipherBundle.enc !== 'AES-GCM-256-PBKDF2' ||
+    !cipherBundle.salt ||
+    !cipherBundle.iv ||
+    !cipherBundle.ct
+  ) {
+    return null;
+  }
+  const salt = base64ToBytes(cipherBundle.salt);
+  const iv = base64ToBytes(cipherBundle.iv);
+  const ct = base64ToBytes(cipherBundle.ct);
+  const aesKey = await deriveVaultAesKey(cleanSecret, salt);
+  if (!aesKey) return null;
+  const plainBuffer = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    aesKey,
+    ct
+  );
+  const dec = new TextDecoder();
+  return JSON.parse(dec.decode(plainBuffer));
+}
+
+function extractSensitiveOperatorFields(operatorObj) {
+  const bundle = {};
+  SENSITIVE_OPERATOR_FIELDS.forEach((field) => {
+    bundle[field] = operatorObj?.[field];
+  });
+  return bundle;
+}
+
+function stripSensitiveOperatorFields(operatorObj, isEncrypted) {
+  const copy = { ...operatorObj };
+  SENSITIVE_OPERATOR_FIELDS.forEach((field) => {
+    delete copy[field];
+  });
+  copy.hasEncryptedVault = Boolean(isEncrypted || copy.encryptedVault);
+  return copy;
+}
+
+async function encryptDataForCloud(rawData, secretPassphrase) {
+  const cleanSecret = String(secretPassphrase || '').trim();
+  const operators = Array.isArray(rawData?.operators) ? rawData.operators : [];
+  const nextOperators = [];
+
+  for (const op of operators) {
+    if (op.encryptedVault && !cleanSecret) {
+      nextOperators.push(stripSensitiveOperatorFields(op, true));
+      continue;
+    }
+    const sensitiveBundle = op.encryptedVault
+      ? {
+          ...(await decryptSensitivePayload(op.encryptedVault, cleanSecret).catch(() => null)),
+          ...extractSensitiveOperatorFields(op)
+        }
+      : extractSensitiveOperatorFields(op);
+
+    if (cleanSecret) {
+      const encryptedVault = await encryptSensitivePayload(sensitiveBundle, cleanSecret);
+      nextOperators.push({
+        ...stripSensitiveOperatorFields(op, true),
+        encryptedVault
+      });
+    } else {
+      nextOperators.push(stripSensitiveOperatorFields(op, false));
+    }
+  }
+
+  return {
+    ...rawData,
+    operators: nextOperators
+  };
+}
+
+async function decryptDataFromCloud(parsedData, secretPassphrase) {
+  const cleanSecret = String(secretPassphrase || '').trim();
+  const operators = Array.isArray(parsedData?.operators) ? parsedData.operators : [];
+  const nextOperators = [];
+  let unlockedAny = false;
+  let lockedCount = 0;
+
+  for (const op of operators) {
+    if (op.encryptedVault) {
+      if (cleanSecret) {
+        try {
+          const decrypted = await decryptSensitivePayload(op.encryptedVault, cleanSecret);
+          if (decrypted && typeof decrypted === 'object') {
+            nextOperators.push({
+              ...op,
+              ...decrypted,
+              vaultUnlocked: true
+            });
+            unlockedAny = true;
+            continue;
+          }
+        } catch (err) {
+          // Chiave errata o payload non decifrabile con questa chiave
+        }
+      }
+      lockedCount += 1;
+      nextOperators.push({
+        ...stripSensitiveOperatorFields(op, true),
+        password: '',
+        birthDate: '',
+        birthPlace: '',
+        residenceAddress: '',
+        mainDocument: '',
+        mainDocumentPhoto: '',
+        extraDocuments: [],
+        vaultUnlocked: false
+      });
+    } else {
+      nextOperators.push({
+        ...op,
+        vaultUnlocked: true
+      });
+    }
+  }
+
+  return {
+    data: {
+      ...parsedData,
+      operators: nextOperators
+    },
+    unlockedAny,
+    lockedCount
+  };
+}
 
 // Marchio grafico dell'applicazione
 function StiloBrandMark({ className = 'w-10 h-10', alt = 'Stilo Racing Service Hub' }) {
@@ -1612,6 +1834,30 @@ function OperatorReportCard({
 // ============================================================================
 
 function RacingServiceHubApp() {
+  const [vaultKey, setVaultKey] = useState(() => {
+    try {
+      return sessionStorage.getItem(VAULT_KEY_SESSION) || '';
+    } catch (err) {
+      return '';
+    }
+  });
+  const [vaultKeyInput, setVaultKeyInput] = useState('');
+  const [vaultUnlockError, setVaultUnlockError] = useState('');
+  const vaultKeyRef = useRef(vaultKey);
+
+  useEffect(() => {
+    vaultKeyRef.current = vaultKey;
+    try {
+      if (vaultKey) {
+        sessionStorage.setItem(VAULT_KEY_SESSION, vaultKey);
+      } else {
+        sessionStorage.removeItem(VAULT_KEY_SESSION);
+      }
+    } catch (err) {
+      // Ignora errori sessionStorage
+    }
+  }, [vaultKey]);
+
   const normalizeLoadedData = (parsed) => {
     if (!parsed || typeof parsed !== 'object') return INITIAL_DATA;
     return {
@@ -1704,6 +1950,26 @@ function RacingServiceHubApp() {
     let unsubscribeSnapshot = null;
     let isCancelled = false;
 
+    const applyCloudSnapshotPayload = async (rawPayload) => {
+      if (typeof rawPayload !== 'string' || rawPayload.length === 0) return;
+      if (rawPayload === lastRemoteSnapshotJsonRef.current) return;
+      lastRemoteSnapshotJsonRef.current = rawPayload;
+      try {
+        const parsed = normalizeLoadedData(JSON.parse(rawPayload));
+        const { data: decryptedData } = await decryptDataFromCloud(parsed, vaultKeyRef.current);
+        if (isCancelled) return;
+        isApplyingRemoteRef.current = true;
+        setData(() => decryptedData);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(decryptedData));
+        } catch (e) {
+          // Ignora errori localStorage
+        }
+      } catch (parseErr) {
+        console.error('Errore parsing/decifratura dati cloud:', parseErr);
+      }
+    };
+
     const startCloudSync = async () => {
       const client = await getFirebaseClient();
       if (isCancelled) return;
@@ -1720,31 +1986,19 @@ function RacingServiceHubApp() {
         unsubscribeSnapshot = client.onSnapshot(
           docRef,
           { includeMetadataChanges: true },
-          (snap) => {
+          async (snap) => {
             if (isCancelled) return;
             setCloudReady(true);
             setCloudStatus('Sincronizzato');
 
             if (snap.exists()) {
-              const rawPayload = snap.data()?.payload;
-              if (typeof rawPayload === 'string' && rawPayload.length > 0) {
-                if (rawPayload === lastRemoteSnapshotJsonRef.current) return;
-                lastRemoteSnapshotJsonRef.current = rawPayload;
-                try {
-                  const parsed = normalizeLoadedData(JSON.parse(rawPayload));
-                  isApplyingRemoteRef.current = true;
-                  setData(() => parsed);
-                  try {
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-                  } catch (e) {
-                    // Ignora errori localStorage
-                  }
-                } catch (parseErr) {
-                  console.error('Errore parsing dati cloud:', parseErr);
-                }
-              }
+              await applyCloudSnapshotPayload(snap.data()?.payload);
             } else {
-              const initialSerialized = JSON.stringify(dataRef.current);
+              const payloadToWrite = await encryptDataForCloud(
+                dataRef.current,
+                vaultKeyRef.current
+              ).catch(() => dataRef.current);
+              const initialSerialized = JSON.stringify(payloadToWrite);
               lastRemoteSnapshotJsonRef.current = initialSerialized;
               client
                 .setDoc(docRef, {
@@ -1777,6 +2031,25 @@ function RacingServiceHubApp() {
     };
   }, []);
 
+  // Ri-decifra i dati già ricevuti quando l'operatore inserisce o aggiorna la chiave di cifratura
+  useEffect(() => {
+    let active = true;
+    const reDecryptCurrent = async () => {
+      if (!vaultKey) return;
+      const { data: nextData, unlockedAny } = await decryptDataFromCloud(
+        dataRef.current,
+        vaultKey
+      );
+      if (!active || !unlockedAny) return;
+      isApplyingRemoteRef.current = true;
+      setData(() => nextData);
+    };
+    reDecryptCurrent();
+    return () => {
+      active = false;
+    };
+  }, [vaultKey]);
+
   // Persistenza locale e invio real-time al cloud quando cambiano i dati locali
   useEffect(() => {
     try {
@@ -1793,59 +2066,93 @@ function RacingServiceHubApp() {
     const client = cloudClientRef.current;
     if (!cloudReady || !client || !client.auth?.currentUser) return;
 
-    const serialized = JSON.stringify(data);
-    if (serialized === lastRemoteSnapshotJsonRef.current) return;
-    lastRemoteSnapshotJsonRef.current = serialized;
+    let cancelledWrite = false;
+    (async () => {
+      const cloudSafeData = await encryptDataForCloud(data, vaultKeyRef.current).catch(
+        () => data
+      );
+      if (cancelledWrite) return;
+      const serialized = JSON.stringify(cloudSafeData);
+      if (serialized === lastRemoteSnapshotJsonRef.current) return;
+      lastRemoteSnapshotJsonRef.current = serialized;
 
-    const docRef = client.doc(client.db, ...SHARED_STATE_DOC_PATH);
-    client
-      .setDoc(docRef, {
-        payload: serialized,
-        updatedAt: new Date().toISOString(),
-        updatedBy: client.auth.currentUser.uid
-      })
-      .catch((err) => {
-        console.error('Errore salvataggio su database comune:', err);
-        setCloudStatus('Errore sync');
-      });
-  }, [data, cloudReady]);
+      const docRef = client.doc(client.db, ...SHARED_STATE_DOC_PATH);
+      client
+        .setDoc(docRef, {
+          payload: serialized,
+          updatedAt: new Date().toISOString(),
+          updatedBy: client.auth.currentUser.uid
+        })
+        .catch((err) => {
+          console.error('Errore salvataggio su database comune:', err);
+          setCloudStatus('Errore sync');
+        });
+    })();
+
+    return () => {
+      cancelledWrite = true;
+    };
+  }, [data, cloudReady, vaultKey]);
 
   const [currentUser, setCurrentUser] = useState(() => {
     try {
-      const savedSession = localStorage.getItem(SESSION_KEY);
-      if (savedSession) {
-        const parsedSession = JSON.parse(savedSession);
-        if (parsedSession && parsedSession.name) {
-          return parsedSession;
-        }
-      }
+      const saved = sessionStorage.getItem(SESSION_KEY);
+      return saved ? JSON.parse(saved) : null;
     } catch (err) {
-      console.error('Errore lettura sessione salvata:', err);
+      return null;
     }
-    return null;
   });
 
   useEffect(() => {
     try {
       if (currentUser) {
-        localStorage.setItem(SESSION_KEY, JSON.stringify(currentUser));
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(currentUser));
       } else {
-        localStorage.removeItem(SESSION_KEY);
+        sessionStorage.removeItem(SESSION_KEY);
       }
     } catch (err) {
-      console.error('Errore salvataggio sessione:', err);
+      // Ignora errori sessionStorage
     }
   }, [currentUser]);
 
   const [activeTab, setActiveTab] = useState('rally');
-  const [selectedTripId, setSelectedTripId] = useState(() =>
-    INITIAL_DATA.trips[0]?.id ? INITIAL_DATA.trips[0].id : ''
-  );
+  const [selectedTripId, setSelectedTripId] = useState('');
   const [selectedOperatorName, setSelectedOperatorName] = useState('');
   const [toastMsg, setToastMsg] = useState('');
-  const [chatBanner, setChatBanner] = useState(null);
   const [previewPhotoModal, setPreviewPhotoModal] = useState(null);
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+  const [showAutoInstallBanner, setShowAutoInstallBanner] = useState(false);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [newArtCat, setNewArtCat] = useState('Generale');
+  const [newArtLoc, setNewArtLoc] = useState('Cassa A');
+  const [newArtStock, setNewArtStock] = useState(10);
+  const [newArtMin, setNewArtMin] = useState(2);
 
+  const showToast = (msg) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? '' : curr));
+    }, 2600);
+  };
+
+  const downloadSingleImage = (dataUrl, fileName = 'foto.png') => {
+    try {
+      if (!dataUrl) return;
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.setAttribute('download', fileName);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      console.error('Errore download immagine:', err);
+    }
+  };
+
+  const [chatBanner, setChatBanner] = useState(null);
+  const chatNotifInitializedRef = useRef(false);
+  const prevGeneralLenRef = useRef(0);
+  const prevRallyCountsRef = useRef({});
   const [notifPermission, setNotifPermission] = useState(() =>
     typeof window !== 'undefined' && 'Notification' in window
       ? Notification.permission
@@ -1858,6 +2165,8 @@ function RacingServiceHubApp() {
       return false;
     }
   });
+
+  const notificationsActive = notifPermission === 'granted' && !notificationsMuted;
 
   useEffect(() => {
     try {
@@ -1903,38 +2212,38 @@ function RacingServiceHubApp() {
   // Stati per nuovo articolo in magazzino
   const [newArtCode, setNewArtCode] = useState('');
   const [newArtName, setNewArtName] = useState('');
-  const [newArtCat, setNewArtCat] = useState('Audio Casco');
-  const [newArtLoc, setNewArtLoc] = useState('Cassa B');
-  const [newArtStock, setNewArtStock] = useState(10);
-  const [newArtMin, setNewArtMin] = useState(3);
-  const [catalogSearch, setCatalogSearch] = useState('');
-
-  // Stati per installazione PWA su cellulare / desktop
-  const [deferredPrompt, setDeferredPrompt] = useState(null);
-  const [showAutoInstallBanner, setShowAutoInstallBanner] = useState(() => {
-    try {
-      if (typeof window === 'undefined') return false;
-      const isStandalone =
-        window.matchMedia('(display-mode: standalone)').matches ||
-        Boolean(window.navigator && window.navigator.standalone);
-      return !isStandalone;
-    } catch (err) {
-      return false;
+  const handleUnlockVault = async (e) => {
+    e.preventDefault();
+    setVaultUnlockError('');
+    const candidate = vaultKeyInput.trim();
+    if (candidate.length < 4) {
+      setVaultUnlockError('Inserisci una chiave di sicurezza di almeno 4 caratteri.');
+      return;
     }
-  });
+    const { data: decryptedData, unlockedAny, lockedCount } = await decryptDataFromCloud(
+      data,
+      candidate
+    );
+    if (lockedCount > 0 && !unlockedAny) {
+      setVaultUnlockError(
+        'Chiave non corrispondente ai documenti cifrati salvati sul cloud.'
+      );
+      return;
+    }
+    setVaultKey(candidate);
+    setVaultKeyInput('');
+    if (unlockedAny) {
+      isApplyingRemoteRef.current = true;
+      setData(() => decryptedData);
+    }
+    showToast('Chiave di cifratura attiva per questa sessione');
+  };
 
-  // Tracciamento messaggi chat per notifiche suono/vibrazione/banner
-  const prevGeneralLenRef = useRef((data.generalChat || []).length);
-  const prevRallyCountsRef = useRef({});
-  const chatNotifInitializedRef = useRef(false);
-
-  const notificationsActive = notifPermission === 'granted' && !notificationsMuted;
-
-  const showToast = (msg) => {
-    setToastMsg(msg);
-    setTimeout(() => {
-      setToastMsg((prev) => (prev === msg ? '' : prev));
-    }, 2600);
+  const handleLockVault = () => {
+    setVaultKey('');
+    setVaultKeyInput('');
+    setVaultUnlockError('');
+    showToast('Chiave di cifratura rimossa dalla sessione');
   };
 
   const handleToggleNotificationBell = async () => {
@@ -6048,6 +6357,65 @@ function RacingServiceHubApp() {
 
         {activeTab === 'profile' && activeProfileAccount && draftProfile && (
           <div className="space-y-6">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-amber-500" />
+                    <span>Cassaforte Cifrata Documenti &amp; Dati Sensibili (AES-GCM)</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Con una chiave privata impostata qui, password, residenza e foto dei documenti
+                    vengono cifrati sul dispositivo prima di andare sul cloud.
+                  </p>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+                    vaultKey
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  {vaultKey ? 'CHIAVE ATTIVA IN SESSIONE' : 'CHIAVE NON IMPOSTATA'}
+                </span>
+              </div>
+
+              {vaultUnlockError && (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                  {vaultUnlockError}
+                </div>
+              )}
+
+              <form onSubmit={handleUnlockVault} className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="password"
+                  value={vaultKeyInput}
+                  onChange={(e) => setVaultKeyInput(e.target.value)}
+                  placeholder={
+                    vaultKey
+                      ? 'Inserisci una nuova chiave per aggiornare la cifratura...'
+                      : 'Imposta o inserisci la chiave segreta del team/cassaforte...'
+                  }
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black shrink-0"
+                >
+                  {vaultKey ? 'Aggiorna Chiave' : 'Attiva Cifratura / Sblocca'}
+                </button>
+                {vaultKey && (
+                  <button
+                    type="button"
+                    onClick={handleLockVault}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold shrink-0"
+                  >
+                    Blocca Chiave
+                  </button>
+                )}
+              </form>
+            </div>
+
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
               <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
