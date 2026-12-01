@@ -20,6 +20,7 @@ import {
   PieChart as PieChartIcon,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Square,
@@ -549,46 +550,236 @@ function downloadTextFile(filename, contentText) {
   }
 }
 
-function dataUrlToBlob(dataUrl) {
-  const parts = String(dataUrl || '').split(',');
-  if (parts.length < 2) return null;
-  const mimeMatch = parts[0].match(/:(.*?);/);
-  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-  const binaryStr = atob(parts[1]);
-  const len = binaryStr.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = binaryStr.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mime });
+// Genera e scarica un file PDF leggibile per i report chiusi (senza dipendenze esterne)
+function sanitizePdfText(str) {
+  return String(str ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
+    .trim();
 }
 
-function downloadSingleImage(dataUrl, filename = 'foto.png') {
+function wrapPdfLine(text, maxChars = 88) {
+  const clean = sanitizePdfText(text);
+  if (!clean) return [''];
+  const words = clean.split(/\s+/);
+  const lines = [];
+  let current = '';
+  words.forEach((w) => {
+    if (!current) {
+      current = w;
+    } else if (current.length + 1 + w.length <= maxChars) {
+      current += ` ${w}`;
+    } else {
+      lines.push(current);
+      current = w;
+    }
+  });
+  if (current) lines.push(current);
+  return lines;
+}
+
+function downloadReportPDF(trip) {
   try {
-    if (!dataUrl) return;
-    if (String(dataUrl).startsWith('data:')) {
-      const blob = dataUrlToBlob(dataUrl);
-      if (blob) {
-        const blobUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.download = filename;
-        link.rel = 'noopener';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
-        return;
+    if (!trip) return;
+    const rows = flattenTripInterventions(trip, { includeTest: true });
+    const matSummary = summarizeTripMaterials(trip);
+    const title = getTripTitle(trip);
+    const operatorsStr = [trip.operatorName, trip.secondOperatorName]
+      .map((n) => normalizeLabel(n))
+      .filter(Boolean)
+      .join(' + ');
+
+    const rawLines = [
+      { text: 'RACINGSERVICE HUB - REPORT TRASFERTA CHIUSO', bold: true, size: 14 },
+      { text: `Evento: ${title} (${trip.eventType === 'test' ? 'TEST' : 'RACE'})`, bold: true, size: 11 },
+      {
+        text: `Campionato / Tipo: ${
+          trip.eventType === 'test' ? 'Sessione Test' : trip.championship || '-'
+        }`,
+        bold: false,
+        size: 10
+      },
+      { text: `Periodo: Dal ${trip.dateFrom || '-'} al ${trip.dateTo || '-'}`, bold: false, size: 10 },
+      { text: `Operatori: ${operatorsStr || '-'}`, bold: false, size: 10 },
+      { text: `Stato: CHIUSO (${trip.closedAt || '-'})`, bold: false, size: 10 },
+      { text: '----------------------------------------------------------------------------------------', bold: false, size: 9 }
+    ];
+
+    if (trip.eventType === 'test') {
+      const td = trip.testData || {};
+      rawLines.push({ text: 'DATI SESSIONE TEST', bold: true, size: 11 });
+      rawLines.push({
+        text: `Team: ${td.team || '-'} | Equipaggio: ${td.crew || '-'}`,
+        bold: false,
+        size: 10
+      });
+      if (normalizeLabel(td.startOps)) {
+        rawLines.push({ text: 'Operazioni di inizio test:', bold: true, size: 10 });
+        wrapPdfLine(td.startOps, 88).forEach((l) =>
+          rawLines.push({ text: `  ${l}`, bold: false, size: 10 })
+        );
+      }
+      (td.runs || []).forEach((run, idx) => {
+        rawLines.push({ text: `RUN ${idx + 1}:`, bold: true, size: 10 });
+        wrapPdfLine(run.description || 'Nessuna descrizione', 88).forEach((l) =>
+          rawLines.push({ text: `  ${l}`, bold: false, size: 10 })
+        );
+      });
+      if (td.hasConclusions && normalizeLabel(td.conclusions)) {
+        rawLines.push({ text: 'Conclusioni:', bold: true, size: 10 });
+        wrapPdfLine(td.conclusions, 88).forEach((l) =>
+          rawLines.push({ text: `  ${l}`, bold: false, size: 10 })
+        );
+      }
+      if (normalizeLabel(td.notes)) {
+        rawLines.push({ text: 'Note:', bold: true, size: 10 });
+        wrapPdfLine(td.notes, 88).forEach((l) =>
+          rawLines.push({ text: `  ${l}`, bold: false, size: 10 })
+        );
+      }
+    } else {
+      rawLines.push({
+        text: `DETTAGLIO INTERVENTI (${rows.length})`,
+        bold: true,
+        size: 11
+      });
+      if (rows.length === 0) {
+        rawLines.push({ text: 'Nessun intervento registrato.', bold: false, size: 10 });
+      } else {
+        rows.forEach((r, idx) => {
+          rawLines.push({
+            text: `${idx + 1}. Team: ${r.team} | Equipaggio: ${r.crew || '-'} | Vettura: ${
+              r.car || '-'
+            } [${r.target}]`,
+            bold: true,
+            size: 10
+          });
+          rawLines.push({
+            text: `   Difettosita: ${r.defectType} | Esito: ${r.outcome || '-'}`,
+            bold: false,
+            size: 9
+          });
+          if (normalizeLabel(r.problem)) {
+            wrapPdfLine(`Problema: ${r.problem}`, 84).forEach((l) =>
+              rawLines.push({ text: `   ${l}`, bold: false, size: 9 })
+            );
+          }
+          if (normalizeLabel(r.action)) {
+            wrapPdfLine(`Operazione: ${r.action}`, 84).forEach((l) =>
+              rawLines.push({ text: `   ${l}`, bold: false, size: 9 })
+            );
+          }
+          if (Array.isArray(r.materials) && r.materials.length > 0) {
+            const matsStr = r.materials.map((m) => `${m.name} (x${m.qty || 1})`).join(', ');
+            wrapPdfLine(`Materiali: ${matsStr}`, 84).forEach((l) =>
+              rawLines.push({ text: `   ${l}`, bold: false, size: 9 })
+            );
+          }
+          if (normalizeLabel(r.notes)) {
+            wrapPdfLine(`Note: ${r.notes}`, 84).forEach((l) =>
+              rawLines.push({ text: `   ${l}`, bold: false, size: 9 })
+            );
+          }
+          rawLines.push({ text: '', bold: false, size: 6 });
+        });
       }
     }
+
+    rawLines.push({
+      text: '----------------------------------------------------------------------------------------',
+      bold: false,
+      size: 9
+    });
+    rawLines.push({ text: 'RIEPILOGO MATERIALI UTILIZZATI', bold: true, size: 11 });
+    if (matSummary.length === 0) {
+      rawLines.push({ text: 'Nessun materiale utilizzato.', bold: false, size: 10 });
+    } else {
+      matSummary.forEach((m) => {
+        rawLines.push({
+          text: `- ${m.materialName}: Totale ${m.totalQty} pz`,
+          bold: false,
+          size: 10
+        });
+      });
+    }
+
+    // Paginazione A4 (595 x 842 pt)
+    const linesPerPage = 48;
+    const pages = [];
+    for (let i = 0; i < rawLines.length; i += linesPerPage) {
+      pages.push(rawLines.slice(i, i + linesPerPage));
+    }
+    if (pages.length === 0) pages.push([{ text: 'Report vuoto', bold: false, size: 10 }]);
+
+    // Costruzione struttura PDF 1.4
+    // Oggetti: 1 Catalog, 2 Pages, 3 Font Regular, 4 Font Bold, poi per ogni pagina (PageObj, ContentObj)
+    const objects = [];
+    const pageObjIds = [];
+
+    objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+    objects[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>';
+
+    let nextId = 5;
+    pages.forEach((pageLines) => {
+      const pageId = nextId++;
+      const contentId = nextId++;
+      pageObjIds.push(pageId);
+
+      let y = 795;
+      const streamParts = ['BT'];
+      pageLines.forEach((lineObj) => {
+        const fontRef = lineObj.bold ? '/F2' : '/F1';
+        const fontSize = lineObj.size || 10;
+        const safe = sanitizePdfText(lineObj.text);
+        streamParts.push(`${fontRef} ${fontSize} Tf`);
+        streamParts.push(`1 0 0 1 42 ${y} Tm`);
+        streamParts.push(`(${safe}) Tj`);
+        y -= fontSize + 5;
+      });
+      streamParts.push('ET');
+      const streamContent = streamParts.join('\n');
+
+      objects[contentId] = `<< /Length ${streamContent.length} >>\nstream\n${streamContent}\nendstream`;
+      objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
+    });
+
+    objects[2] = `<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageObjIds.length} >>`;
+
+    let pdf = '%PDF-1.4\n';
+    const offsets = [0];
+    for (let id = 1; id < nextId; id += 1) {
+      offsets[id] = pdf.length;
+      pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+    }
+
+    const xrefStart = pdf.length;
+    pdf += `xref\n0 ${nextId}\n`;
+    pdf += '0000000000 65535 f \n';
+    for (let id = 1; id < nextId; id += 1) {
+      const off = String(offsets[id]).padStart(10, '0');
+      pdf += `${off} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${nextId} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+
+    const blob = new Blob([pdf], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = filename;
+    const safeName = String(title || 'report')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_');
+    link.href = url;
+    link.setAttribute('download', `report_${safeName}.pdf`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 2500);
   } catch (err) {
-    console.error('Errore durante il download immagine:', err);
+    console.error('Errore generazione PDF:', err);
   }
 }
 
@@ -1341,7 +1532,15 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
 // CARD REPORT OPERATORE
 // ============================================================================
 
-function OperatorReportCard({ trip, rowsCount = 0, chatCount = 0, onOpenReport }) {
+function OperatorReportCard({
+  trip,
+  rowsCount = 0,
+  chatCount = 0,
+  canReopen = false,
+  onOpenReport,
+  onDownloadPDF,
+  onReopenReport
+}) {
   return (
     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
       <div className="space-y-1 min-w-0">
@@ -1370,14 +1569,40 @@ function OperatorReportCard({ trip, rowsCount = 0, chatCount = 0, onOpenReport }
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenReport}
-        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1 shrink-0"
-      >
-        <span>Apri Report</span>
-        <ArrowUpRight className="w-3.5 h-3.5" />
-      </button>
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {trip.isClosed && onDownloadPDF && (
+          <button
+            type="button"
+            onClick={onDownloadPDF}
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold flex items-center gap-1"
+            title="Scarica il report chiuso in formato PDF"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Scarica PDF</span>
+          </button>
+        )}
+
+        {trip.isClosed && canReopen && onReopenReport && (
+          <button
+            type="button"
+            onClick={onReopenReport}
+            className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1"
+            title="Riapri questo report per modificarlo in Rally & Report"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Riapri Report</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenReport}
+          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1"
+        >
+          <span>Guarda Report</span>
+          <ArrowUpRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
     </div>
   );
 }
@@ -1646,6 +1871,10 @@ function RacingServiceHubApp() {
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
   const [confirmClearRallyChatId, setConfirmClearRallyChatId] = useState(null);
   const [confirmClearGeneralChat, setConfirmClearGeneralChat] = useState(false);
+  // Stati per doppia conferma chiusura / riapertura report e forzatura apertura singolo report chiuso
+  const [confirmCloseTripId, setConfirmCloseTripId] = useState(null);
+  const [confirmReopenTripId, setConfirmReopenTripId] = useState(null);
+  const [inspectClosedTripId, setInspectClosedTripId] = useState(null);
 
   // Stati per chat e immagini allegate in chat
   const [rallyChatInput, setRallyChatInput] = useState('');
@@ -1924,7 +2153,8 @@ function RacingServiceHubApp() {
     if (!data.trips || data.trips.length === 0) return;
     const exists = data.trips.some((t) => t.id === selectedTripId);
     if (!exists) {
-      setSelectedTripId(data.trips[0].id);
+      const firstOpen = data.trips.find((t) => !t.isClosed);
+      setSelectedTripId(firstOpen ? firstOpen.id : '');
     }
   }, [data.trips, selectedTripId]);
 
@@ -1942,9 +2172,19 @@ function RacingServiceHubApp() {
     }
   }, [data.operators, selectedOperatorName]);
 
+  // In "Rally & Report" compaiono solo i report aperti, a meno che l'utente non stia consultando temporaneamente un report chiuso aperto da "Report Operatori"
+  const openTrips = useMemo(() => {
+    return (data.trips || []).filter((t) => !t.isClosed);
+  }, [data.trips]);
+
   const activeTrip = useMemo(() => {
-    return (data.trips || []).find((t) => t.id === selectedTripId) || data.trips?.[0] || null;
-  }, [data.trips, selectedTripId]);
+    if (inspectClosedTripId) {
+      const inspected = (data.trips || []).find((t) => t.id === inspectClosedTripId);
+      if (inspected) return inspected;
+    }
+    if (openTrips.length === 0) return null;
+    return openTrips.find((t) => t.id === selectedTripId) || openTrips[0] || null;
+  }, [data.trips, openTrips, selectedTripId, inspectClosedTripId]);
 
   const activeTripChat = activeTrip
     ? data.rallyChats?.[activeTrip.id] || {
@@ -2483,6 +2723,7 @@ function RacingServiceHubApp() {
         }
       }
     }));
+    setInspectClosedTripId(null);
     setSelectedTripId(newTrip.id);
     setSelectedOperatorName(newTrip.operatorName);
     setActiveTab('rally');
@@ -2754,7 +2995,18 @@ function RacingServiceHubApp() {
   };
 
   const handleCloseReport = (tripId) => {
-    if (!canEditActiveTrip || !tripId) return;
+    if (!tripId) return;
+    const targetTrip = (data.trips || []).find((t) => t.id === tripId);
+    const me = normalizeLabel(currentUser?.name).toLowerCase();
+    const isOwner =
+      targetTrip &&
+      (normalizeLabel(targetTrip.operatorName).toLowerCase() === me ||
+        normalizeLabel(targetTrip.secondOperatorName).toLowerCase() === me);
+    if (!isOwner) {
+      showToast('Solo gli operatori assegnati alla trasferta possono chiudere questo report');
+      return;
+    }
+
     const closedTimestamp = formatNowTimestamp();
     setData((prev) => {
       const currentChat = prev.rallyChats?.[tripId] || {
@@ -2777,7 +3029,55 @@ function RacingServiceHubApp() {
         }
       };
     });
-    showToast('Report chiuso e salvato in Report Operatori');
+
+    // Rimuove il report chiuso dalla vista "Rally & Report" e ripristina la schermata iniziale se non ci sono altri report aperti
+    const remainingOpen = (data.trips || []).filter((t) => t.id !== tripId && !t.isClosed);
+    setInspectClosedTripId(null);
+    setConfirmCloseTripId(null);
+    setSelectedTripId(remainingOpen[0] ? remainingOpen[0].id : '');
+    showToast('Report chiuso e spostato in Report Operatori');
+  };
+
+  const handleReopenReport = (tripId) => {
+    if (!tripId) return;
+    const targetTrip = (data.trips || []).find((t) => t.id === tripId);
+    const me = normalizeLabel(currentUser?.name).toLowerCase();
+    const isOwner =
+      targetTrip &&
+      (normalizeLabel(targetTrip.operatorName).toLowerCase() === me ||
+        normalizeLabel(targetTrip.secondOperatorName).toLowerCase() === me);
+    if (!isOwner) {
+      showToast('Solo gli operatori che hanno compilato il report possono riaprirlo');
+      return;
+    }
+
+    setData((prev) => {
+      const currentChat = prev.rallyChats?.[tripId] || {
+        isClosed: false,
+        closedAt: '',
+        messages: []
+      };
+      return {
+        ...prev,
+        trips: (prev.trips || []).map((t) =>
+          t.id === tripId ? { ...t, isClosed: false, closedAt: '' } : t
+        ),
+        rallyChats: {
+          ...(prev.rallyChats || {}),
+          [tripId]: {
+            ...currentChat,
+            isClosed: false,
+            closedAt: ''
+          }
+        }
+      };
+    });
+
+    setConfirmReopenTripId(null);
+    setInspectClosedTripId(null);
+    setSelectedTripId(tripId);
+    setActiveTab('rally');
+    showToast('Report riaperto e riportato in Rally & Report');
   };
 
   const handleDeleteReport = (tripId) => {
@@ -2806,6 +3106,9 @@ function RacingServiceHubApp() {
     });
     if (selectedTripId === tripId) {
       setSelectedTripId('');
+    }
+    if (inspectClosedTripId === tripId) {
+      setInspectClosedTripId(null);
     }
     setConfirmDeleteTripId(null);
     showToast('Report eliminato');
@@ -3571,6 +3874,95 @@ function RacingServiceHubApp() {
       )}
 
       <main className="flex-1 max-w-7xl w-full max-w-full mx-auto px-3 sm:px-4 py-4 sm:py-5 space-y-5 overflow-x-clip">
+        {/* Modale di doppia conferma per Chiusura Report */}
+        {confirmCloseTripId && (() => {
+          const tripToClose = (data.trips || []).find((t) => t.id === confirmCloseTripId);
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+              onClick={() => setConfirmCloseTripId(null)}
+            >
+              <div
+                className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 shadow-2xl space-y-4 text-xs"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center gap-2 text-amber-600 font-black text-sm">
+                  <AlertTriangle className="w-5 h-5 shrink-0" />
+                  <span>Conferma Chiusura Report</span>
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  Sei sicuro di voler chiudere il report{' '}
+                  <strong className="text-slate-900">
+                    {tripToClose ? getTripTitle(tripToClose) : 'selezionato'}
+                  </strong>
+                  ? Una volta chiuso verrà archiviato in <strong>Report Operatori</strong>, sarà
+                  scaricabile in PDF e non comparirà più in <strong>Rally &amp; Report</strong>.
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCloseTripId(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCloseReport(confirmCloseTripId)}
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 font-black"
+                  >
+                    Sì, Chiudi Report
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Modale di doppia conferma per Riapertura Report */}
+        {confirmReopenTripId && (() => {
+          const tripToReopen = (data.trips || []).find((t) => t.id === confirmReopenTripId);
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+              onClick={() => setConfirmReopenTripId(null)}
+            >
+              <div
+                className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 shadow-2xl space-y-4 text-xs"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center gap-2 text-sky-600 font-black text-sm">
+                  <RotateCcw className="w-5 h-5 shrink-0" />
+                  <span>Conferma Riapertura Report</span>
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  Sei sicuro di voler riaprire il report{' '}
+                  <strong className="text-slate-900">
+                    {tripToReopen ? getTripTitle(tripToReopen) : 'selezionato'}
+                  </strong>
+                  ? Tornerà modificabile nella sezione <strong>Rally &amp; Report</strong>.
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReopenTripId(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReopenReport(confirmReopenTripId)}
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black"
+                  >
+                    Sì, Riapri Report
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {activeTab === 'rally' && !activeTrip && (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3 shadow-sm">
             <h2 className="text-base font-black text-slate-900">
@@ -3596,24 +3988,40 @@ function RacingServiceHubApp() {
           <div className="space-y-6 min-w-0">
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0 flex-1">
-                <div className="min-w-0 flex-1 max-w-full sm:max-w-md">
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Seleziona Trasferta / Evento
-                  </label>
-                  <select
-                    value={activeTrip.id}
-                    onChange={(e) => setSelectedTripId(e.target.value)}
-                    className="w-full max-w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900 focus:border-amber-500 outline-none truncate"
-                  >
-                    {(data.trips || []).map((t) => (
-                      <option key={t.id} value={t.id}>
-                        [{t.eventType === 'test' ? 'TEST' : 'RACE'}] {getTripTitle(t)} (
-                        {t.dateFrom || '—'} / {t.dateTo || '—'}) — {t.operatorName}
-                        {t.secondOperatorName ? ` + ${t.secondOperatorName}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {activeTrip.isClosed ? (
+                  <div className="min-w-0 flex-1 max-w-full sm:max-w-md space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Consultazione Report Archiviato
+                    </div>
+                    <div className="text-xs font-black text-slate-900 truncate">
+                      [{activeTrip.eventType === 'test' ? 'TEST' : 'RACE'}]{' '}
+                      {getTripTitle(activeTrip)} ({activeTrip.dateFrom || '—'} /{' '}
+                      {activeTrip.dateTo || '—'})
+                    </div>
+                  </div>
+                ) : (
+                  <div className="min-w-0 flex-1 max-w-full sm:max-w-md">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                      Seleziona Trasferta / Evento Aperto
+                    </label>
+                    <select
+                      value={activeTrip.id}
+                      onChange={(e) => {
+                        setInspectClosedTripId(null);
+                        setSelectedTripId(e.target.value);
+                      }}
+                      className="w-full max-w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900 focus:border-amber-500 outline-none truncate"
+                    >
+                      {openTrips.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          [{t.eventType === 'test' ? 'TEST' : 'RACE'}] {getTripTitle(t)} (
+                          {t.dateFrom || '—'} / {t.dateTo || '—'}) — {t.operatorName}
+                          {t.secondOperatorName ? ` + ${t.secondOperatorName}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div className="sm:pt-4 flex flex-wrap items-center gap-2 text-xs">
                   <span className="text-slate-500">
@@ -3640,14 +4048,52 @@ function RacingServiceHubApp() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeTrip.isClosed && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadReportPDF(activeTrip);
+                        showToast('Report scaricato in PDF');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Scarica PDF</span>
+                    </button>
+
+                    {isTripOperator && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReopenTripId(activeTrip.id)}
+                        className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Riapri Report</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectClosedTripId(null);
+                        setActiveTab('operators');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold"
+                    >
+                      Torna a Report Operatori
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={handleExportActiveTripCSV}
                   className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Scarica Report (.CSV)</span>
+                  <span>Scarica CSV</span>
                 </button>
                 {isTripOperator && (
                   <button
@@ -4745,8 +5191,8 @@ function RacingServiceHubApp() {
                   </span>
                 ) : isTripOperator ? (
                   <span>
-                    Quando hai terminato la trasferta, chiudi il report per immagazzinarlo in{' '}
-                    <strong>Report Operatori</strong>.
+                    Quando hai terminato la trasferta, chiudi il report per archiviarlo in{' '}
+                    <strong>Report Operatori</strong> e renderlo scaricabile in PDF.
                   </span>
                 ) : (
                   <span>
@@ -4755,14 +5201,39 @@ function RacingServiceHubApp() {
                 )}
               </div>
               {isTripOperator && (
-                <button
-                  type="button"
-                  disabled={activeTrip.isClosed}
-                  onClick={() => handleCloseReport(activeTrip.id)}
-                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-emerald-700 disabled:text-white text-amber-400 text-xs font-black flex items-center gap-2 shadow-sm"
-                >
-                  <span>{activeTrip.isClosed ? 'Report Chiuso' : 'Chiudi Report'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeTrip.isClosed ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadReportPDF(activeTrip);
+                          showToast('Report scaricato in PDF');
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-sm"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Scarica PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReopenTripId(activeTrip.id)}
+                        className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Riapri Report</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCloseTripId(activeTrip.id)}
+                      className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black flex items-center gap-2 shadow-sm"
+                    >
+                      <span>Chiudi Report</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -4818,8 +5289,19 @@ function RacingServiceHubApp() {
                             trip={trip}
                             rowsCount={rowsCount}
                             chatCount={chatCount}
+                            canReopen={canDeleteThisTrip}
+                            onDownloadPDF={() => {
+                              downloadReportPDF(trip);
+                              showToast('Report scaricato in PDF');
+                            }}
+                            onReopenReport={() => setConfirmReopenTripId(trip.id)}
                             onOpenReport={() => {
-                              setSelectedTripId(trip.id);
+                              if (trip.isClosed) {
+                                setInspectClosedTripId(trip.id);
+                              } else {
+                                setInspectClosedTripId(null);
+                                setSelectedTripId(trip.id);
+                              }
                               setActiveTab('rally');
                             }}
                           />
