@@ -772,6 +772,20 @@ function downloadTextFile(filename, contentText) {
   }
 }
 
+function downloadSingleImage(dataUrl, filename = 'immagine.png') {
+  try {
+    if (!dataUrl) return;
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } catch (err) {
+    console.error('Errore download immagine:', err);
+  }
+}
+
 // Genera e scarica un file PDF leggibile per i report chiusi (senza dipendenze esterne)
 function sanitizePdfText(str) {
   return String(str ?? '')
@@ -929,7 +943,6 @@ function downloadReportPDF(trip) {
       });
     }
 
-    // Paginazione A4 (595 x 842 pt)
     const linesPerPage = 48;
     const pages = [];
     for (let i = 0; i < rawLines.length; i += linesPerPage) {
@@ -937,8 +950,6 @@ function downloadReportPDF(trip) {
     }
     if (pages.length === 0) pages.push([{ text: 'Report vuoto', bold: false, size: 10 }]);
 
-    // Costruzione struttura PDF 1.4
-    // Oggetti: 1 Catalog, 2 Pages, 3 Font Regular, 4 Font Bold, poi per ogni pagina (PageObj, ContentObj)
     const objects = [];
     const pageObjIds = [];
 
@@ -1662,7 +1673,7 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
                   ) : (
                     operators.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.role || 'Operatore'})
+                        {acc.name} ({acc.role})
                       </option>
                     ))
                   )}
@@ -1702,7 +1713,7 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
                   type="text"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Es. Andrea Rossi"
+                  placeholder="Inserisci nome e cognome..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:border-amber-500 outline-none"
                 />
               </div>
@@ -1715,7 +1726,7 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
                   type="text"
                   value={newRoleTitle}
                   onChange={(e) => setNewRoleTitle(e.target.value)}
-                  placeholder="Es. Tecnico Elettronica"
+                  placeholder="Inserisci mansione o qualifica..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:border-amber-500 outline-none"
                 />
               </div>
@@ -1764,7 +1775,7 @@ function OperatorReportCard({
   onReopenReport
 }) {
   return (
-    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-3">
       <div className="space-y-1 min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-black text-slate-900">{getTripTitle(trip)}</span>
@@ -1791,35 +1802,39 @@ function OperatorReportCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 shrink-0">
-        {trip.isClosed && onDownloadPDF && (
-          <button
-            type="button"
-            onClick={onDownloadPDF}
-            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold flex items-center gap-1"
-            title="Scarica il report chiuso in formato PDF"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Scarica PDF</span>
-          </button>
-        )}
+      <div className="w-full flex flex-col items-center gap-2">
+        {(trip.isClosed && onDownloadPDF) || (trip.isClosed && canReopen && onReopenReport) ? (
+          <div className="w-full flex flex-wrap items-center justify-center gap-2">
+            {trip.isClosed && onDownloadPDF && (
+              <button
+                type="button"
+                onClick={onDownloadPDF}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold flex items-center gap-1"
+                title="Scarica il report chiuso in formato PDF"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Scarica PDF</span>
+              </button>
+            )}
 
-        {trip.isClosed && canReopen && onReopenReport && (
-          <button
-            type="button"
-            onClick={onReopenReport}
-            className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1"
-            title="Riapri questo report per modificarlo in Rally & Report"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Riapri Report</span>
-          </button>
-        )}
+            {trip.isClosed && canReopen && onReopenReport && (
+              <button
+                type="button"
+                onClick={onReopenReport}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1"
+                title="Riapri questo report per modificarlo in Rally & Report"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Riapri Report</span>
+              </button>
+            )}
+          </div>
+        ) : null}
 
         <button
           type="button"
           onClick={onOpenReport}
-          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1"
+          className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1"
         >
           <span>Guarda Report</span>
           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -2115,93 +2130,80 @@ function RacingServiceHubApp() {
     }
   }, [currentUser]);
 
-  const [activeTab, setActiveTab] = useState('rally');
-  const [selectedTripId, setSelectedTripId] = useState('');
-  const [selectedOperatorName, setSelectedOperatorName] = useState('');
-  const [toastMsg, setToastMsg] = useState('');
-  const [previewPhotoModal, setPreviewPhotoModal] = useState(null);
-  const [deferredPrompt, setDeferredPrompt] = useState(null);
-  const [showAutoInstallBanner, setShowAutoInstallBanner] = useState(false);
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [newArtCat, setNewArtCat] = useState('Generale');
-  const [newArtLoc, setNewArtLoc] = useState('Cassa A');
-  const [newArtStock, setNewArtStock] = useState(10);
-  const [newArtMin, setNewArtMin] = useState(2);
-
-  const showToast = (msg) => {
-    setToastMsg(msg);
-    setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? '' : curr));
-    }, 2600);
-  };
-
-  const downloadSingleImage = (dataUrl, fileName = 'foto.png') => {
-    try {
-      if (!dataUrl) return;
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.setAttribute('download', fileName);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } catch (err) {
-      console.error('Errore download immagine:', err);
-    }
-  };
-
-  const [chatBanner, setChatBanner] = useState(null);
-  const chatNotifInitializedRef = useRef(false);
-  const prevGeneralLenRef = useRef(0);
-  const prevRallyCountsRef = useRef({});
-  const [notifPermission, setNotifPermission] = useState(() =>
-    typeof window !== 'undefined' && 'Notification' in window
-      ? Notification.permission
-      : 'unsupported'
-  );
   const [notificationsMuted, setNotificationsMuted] = useState(() => {
     try {
-      return localStorage.getItem(NOTIF_MUTED_KEY) === '1';
+      return localStorage.getItem(NOTIF_MUTED_KEY) === 'true';
     } catch (err) {
       return false;
     }
   });
-
-  const notificationsActive = notifPermission === 'granted' && !notificationsMuted;
+  const [notifPermission, setNotifPermission] = useState(() => {
+    try {
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        return Notification.permission;
+      }
+    } catch (err) {
+      // Ignora
+    }
+    return 'default';
+  });
 
   useEffect(() => {
     try {
-      localStorage.setItem(NOTIF_MUTED_KEY, notificationsMuted ? '1' : '0');
+      localStorage.setItem(NOTIF_MUTED_KEY, notificationsMuted ? 'true' : 'false');
     } catch (err) {
-      // Ignora errori localStorage
+      // Ignora
     }
   }, [notificationsMuted]);
 
+  const notificationsActive = !notificationsMuted && notifPermission !== 'denied';
+
+  const handleToggleNotificationBell = async () => {
+    if (notificationsActive) {
+      setNotificationsMuted(true);
+      showToast('Notifiche silenziate');
+      return;
+    }
+
+    setNotificationsMuted(false);
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'default') {
+        const res = await Notification.requestPermission().catch(() => 'default');
+        setNotifPermission(res);
+        if (res === 'granted') {
+          showToast('Notifiche attivate anche a schermo spento');
+          return;
+        }
+      } else {
+        setNotifPermission(Notification.permission);
+      }
+    }
+    showToast('Notifiche riattivate');
+  };
+
+  const [activeTab, setActiveTab] = useState('rally');
+  const [selectedTripId, setSelectedTripId] = useState('');
+  const [inspectClosedTripId, setInspectClosedTripId] = useState(null);
+  const [selectedOperatorName, setSelectedOperatorName] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
+  const [chatBanner, setChatBanner] = useState(null);
+  const [previewPhotoModal, setPreviewPhotoModal] = useState(null);
+
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+  const [showAutoInstallBanner, setShowAutoInstallBanner] = useState(false);
+
   const [confirmDeleteTripId, setConfirmDeleteTripId] = useState(null);
-  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
-  const [confirmClearRallyChatId, setConfirmClearRallyChatId] = useState(null);
-  const [confirmClearGeneralChat, setConfirmClearGeneralChat] = useState(false);
-  // Stati per doppia conferma chiusura / riapertura report e forzatura apertura singolo report chiuso
   const [confirmCloseTripId, setConfirmCloseTripId] = useState(null);
   const [confirmReopenTripId, setConfirmReopenTripId] = useState(null);
-  const [inspectClosedTripId, setInspectClosedTripId] = useState(null);
+  const [confirmClearRallyChatId, setConfirmClearRallyChatId] = useState(null);
+  const [confirmClearGeneralChat, setConfirmClearGeneralChat] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
 
-  // Stati per chat e immagini allegate in chat
   const [rallyChatInput, setRallyChatInput] = useState('');
   const [rallyChatImage, setRallyChatImage] = useState(null);
   const [generalChatInput, setGeneralChatInput] = useState('');
   const [generalChatImage, setGeneralChatImage] = useState(null);
 
-  // Riferimenti contenitori scroll chat per portare sempre all'ultimo messaggio
-  const rallyChatListRef = useRef(null);
-  const generalChatListRef = useRef(null);
-
-  // Stato e riferimenti per pull-to-refresh (swipe verso il basso) — nessun timer automatico
-  const [pullOffset, setPullOffset] = useState(0);
-  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
-  const pullStartYRef = useRef(null);
-  const pullDistanceRef = useRef(0);
-
-  // Stati per registrazione vocale in chat
   const [recordingChannel, setRecordingChannel] = useState(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const mediaRecorderRef = useRef(null);
@@ -2209,94 +2211,32 @@ function RacingServiceHubApp() {
   const voiceChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
 
-  // Stati per nuovo articolo in magazzino
+  const [catalogSearch, setCatalogSearch] = useState('');
   const [newArtCode, setNewArtCode] = useState('');
   const [newArtName, setNewArtName] = useState('');
-  const handleUnlockVault = async (e) => {
-    e.preventDefault();
-    setVaultUnlockError('');
-    const candidate = vaultKeyInput.trim();
-    if (candidate.length < 4) {
-      setVaultUnlockError('Inserisci una chiave di sicurezza di almeno 4 caratteri.');
-      return;
-    }
-    const { data: decryptedData, unlockedAny, lockedCount } = await decryptDataFromCloud(
-      data,
-      candidate
-    );
-    if (lockedCount > 0 && !unlockedAny) {
-      setVaultUnlockError(
-        'Chiave non corrispondente ai documenti cifrati salvati sul cloud.'
-      );
-      return;
-    }
-    setVaultKey(candidate);
-    setVaultKeyInput('');
-    if (unlockedAny) {
-      isApplyingRemoteRef.current = true;
-      setData(() => decryptedData);
-    }
-    showToast('Chiave di cifratura attiva per questa sessione');
+  const [newArtCat, setNewArtCat] = useState('Audio / Cablaggi');
+  const [newArtLoc, setNewArtLoc] = useState('Cassa A');
+  const [newArtStock, setNewArtStock] = useState(10);
+  const [newArtMin, setNewArtMin] = useState(2);
+
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
+  const [pullOffset, setPullOffset] = useState(0);
+  const pullStartYRef = useRef(null);
+  const pullDistanceRef = useRef(0);
+
+  const rallyChatListRef = useRef(null);
+  const generalChatListRef = useRef(null);
+
+  const chatNotifInitializedRef = useRef(false);
+  const prevGeneralLenRef = useRef(0);
+  const prevRallyCountsRef = useRef({});
+  const toastTimerRef = useRef(null);
+
+  const showToast = (msg) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), 3000);
   };
-
-  const handleLockVault = () => {
-    setVaultKey('');
-    setVaultKeyInput('');
-    setVaultUnlockError('');
-    showToast('Chiave di cifratura rimossa dalla sessione');
-  };
-
-  const handleToggleNotificationBell = async () => {
-    try {
-      if (typeof window === 'undefined' || !('Notification' in window)) {
-        setNotificationsMuted((prev) => {
-          const next = !prev;
-          showToast(next ? 'Avvisi chat silenziati' : 'Avvisi chat interni attivi');
-          return next;
-        });
-        return;
-      }
-
-      if (notifPermission !== 'granted') {
-        const res = await Notification.requestPermission().catch(() => 'denied');
-        setNotifPermission(res);
-        if (res === 'granted') {
-          setNotificationsMuted(false);
-          await registerHubServiceWorker();
-          showToast('Notifiche attivate');
-          triggerChatNotification(
-            'RacingService Hub',
-            'Notifiche chat attivate per i report a cui partecipi.'
-          );
-        } else {
-          showToast('Permesso notifiche negato nelle impostazioni del browser/telefono');
-        }
-        return;
-      }
-
-      if (notificationsMuted) {
-        setNotificationsMuted(false);
-        showToast('Notifiche attivate');
-        triggerChatNotification('RacingService Hub', 'Notifiche chat riattivate.');
-      } else {
-        setNotificationsMuted(true);
-        showToast('Notifiche disattivate');
-      }
-    } catch (err) {
-      showToast('Impossibile aggiornare lo stato notifiche');
-    }
-  };
-
-  useEffect(() => {
-    if (currentUser && typeof window !== 'undefined' && 'Notification' in window) {
-      setNotifPermission(Notification.permission);
-      if (Notification.permission === 'default') {
-        Notification.requestPermission()
-          .then((res) => setNotifPermission(res))
-          .catch(() => {});
-      }
-    }
-  }, [currentUser]);
 
   const isUserParticipantInTripChat = (tripObj, chatMsgs, userName) => {
     const me = normalizeLabel(userName).toLowerCase();
@@ -2468,13 +2408,13 @@ function RacingServiceHubApp() {
   }, [data.trips, selectedTripId]);
 
   useEffect(() => {
-    const ops = Array.isArray(data.operators) ? data.operators : [];
+    const ops = data.operators || [];
     if (ops.length === 0) {
       if (selectedOperatorName) setSelectedOperatorName('');
       return;
     }
     const exists = ops.some(
-      (op) => String(op.name || '').toLowerCase() === String(selectedOperatorName || '').toLowerCase()
+      (op) => op.name.toLowerCase() === String(selectedOperatorName || '').toLowerCase()
     );
     if (!exists) {
       setSelectedOperatorName(ops[0].name);
@@ -2555,7 +2495,7 @@ function RacingServiceHubApp() {
     const found = (data.operators || []).find(
       (o) =>
         o.id === currentUser.id ||
-        String(o.name || '').toLowerCase() === String(currentUser.name || '').toLowerCase()
+        o.name.toLowerCase() === String(currentUser.name || '').toLowerCase()
     );
     return {
       id: found?.id || currentUser.id || `USR-${Date.now()}`,
@@ -2735,9 +2675,9 @@ function RacingServiceHubApp() {
         field === 'name' && normalizeLabel(value) && normalizeLabel(value) !== prevName
           ? (prev.trips || []).map((t) => {
               const isOp1 =
-                String(t.operatorName || '').toLowerCase() === String(prevName || '').toLowerCase();
+                (t.operatorName || '').toLowerCase() === String(prevName || '').toLowerCase();
               const isOp2 =
-                String(t.secondOperatorName || '').toLowerCase() ===
+                (t.secondOperatorName || '').toLowerCase() ===
                 String(prevName || '').toLowerCase();
               if (!isOp1 && !isOp2) return t;
               return {
@@ -2759,6 +2699,36 @@ function RacingServiceHubApp() {
     if (field === 'name' && normalizeLabel(value)) {
       setSelectedOperatorName(normalizeLabel(value));
     }
+  };
+
+  const handleUnlockVault = async (e) => {
+    e.preventDefault();
+    setVaultUnlockError('');
+    const candidate = String(vaultKeyInput || '').trim();
+    if (candidate.length < 4) {
+      setVaultUnlockError('Inserisci una chiave di cifratura di almeno 4 caratteri.');
+      return;
+    }
+    const { data: unlockedData, unlockedAny, lockedCount } = await decryptDataFromCloud(
+      dataRef.current,
+      candidate
+    );
+    if (lockedCount > 0 && !unlockedAny) {
+      setVaultUnlockError('Chiave non valida per i dati cifrati presenti.');
+      return;
+    }
+    setVaultKey(candidate);
+    setVaultKeyInput('');
+    isApplyingRemoteRef.current = true;
+    setData(unlockedData);
+    showToast('Chiave di cifratura attivata');
+  };
+
+  const handleLockVault = () => {
+    setVaultKey('');
+    setVaultKeyInput('');
+    setVaultUnlockError('');
+    showToast('Chiave di cifratura rimossa dalla sessione');
   };
 
   const readImageAsDataUrl = (file, onLoaded) => {
@@ -2811,9 +2781,9 @@ function RacingServiceHubApp() {
         cleanName !== prevName
           ? (prev.trips || []).map((t) => {
               const isOp1 =
-                String(t.operatorName || '').toLowerCase() === String(prevName || '').toLowerCase();
+                (t.operatorName || '').toLowerCase() === String(prevName || '').toLowerCase();
               const isOp2 =
-                String(t.secondOperatorName || '').toLowerCase() ===
+                (t.secondOperatorName || '').toLowerCase() ===
                 String(prevName || '').toLowerCase();
               if (!isOp1 && !isOp2) return t;
               return {
@@ -2898,7 +2868,7 @@ function RacingServiceHubApp() {
     setData((prev) => ({
       ...prev,
       operators: (prev.operators || []).filter(
-        (o) => o.id !== targetId && String(o.name || '').toLowerCase() !== targetName
+        (o) => o.id !== targetId && o.name.toLowerCase() !== targetName
       )
     }));
 
@@ -4657,7 +4627,7 @@ function RacingServiceHubApp() {
                           )
                           .map((op) => (
                             <option key={op.id} value={op.name}>
-                              {op.name} ({op.role || 'Operatore'})
+                              {op.name} ({op.role})
                             </option>
                           ))}
                       </select>
@@ -4963,7 +4933,7 @@ function RacingServiceHubApp() {
                           )
                           .map((op) => (
                             <option key={op.id} value={op.name}>
-                              {op.name} ({op.role || 'Operatore'})
+                              {op.name} ({op.role})
                             </option>
                           ))}
                       </select>
@@ -5348,29 +5318,31 @@ function RacingServiceHubApp() {
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-600">
-                              <th className="py-2.5 px-3">Materiale</th>
-                              <th className="py-2.5 px-3 text-center">Q.tà Totale</th>
-                              <th className="py-2.5 px-3">Team &amp; Equipaggio</th>
+                              <th className="py-2 px-3">Materiale</th>
+                              <th className="py-2 px-3 text-center">Totale Pezzi</th>
+                              <th className="py-2 px-3">Team / Equipaggio</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {activeTripMaterialSummary.map((mat) => (
-                              <tr key={mat.materialName}>
+                            {activeTripMaterialSummary.map((row) => (
+                              <tr key={row.materialName}>
                                 <td className="py-2.5 px-3 font-bold text-slate-900">
-                                  {mat.materialName}
+                                  {row.materialName}
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
-                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-black">
-                                    {mat.totalQty}
+                                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-black">
+                                    {row.totalQty}
                                   </span>
                                 </td>
-                                <td className="py-2.5 px-3 space-y-1">
-                                  {mat.usages.map((u, idx) => (
-                                    <div key={idx} className="text-[11px] text-slate-700">
-                                      <strong>{u.team || 'Team'}</strong>
-                                      {u.crew ? ` — ${u.crew}` : ''} ({u.target}, q.tà {u.qty})
-                                    </div>
-                                  ))}
+                                <td className="py-2.5 px-3 text-slate-600">
+                                  {row.usages
+                                    .map(
+                                      (u) =>
+                                        `${u.team || 'Team'}${u.crew ? ` (${u.crew})` : ''} [${
+                                          u.target
+                                        } ×${u.qty}]`
+                                    )
+                                    .join(', ')}
                                 </td>
                               </tr>
                             ))}
@@ -5635,7 +5607,7 @@ function RacingServiceHubApp() {
               >
                 {(data.operators || []).map((op) => (
                   <option key={op.id} value={op.name}>
-                    {op.name} — {op.role || 'Operatore'}
+                    {op.name} — {op.role}
                   </option>
                 ))}
               </select>
@@ -6278,7 +6250,7 @@ function RacingServiceHubApp() {
                 type="text"
                 value={generalChatInput}
                 onChange={(e) => setGeneralChatInput(e.target.value)}
-                placeholder="Scrivi un messaggio..."
+                placeholder="Scrivi un messaggio in chat..."
                 className="flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-slate-300 text-xs focus:border-amber-500 outline-none"
               />
               <label
@@ -6326,27 +6298,41 @@ function RacingServiceHubApp() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {[
               { key: 'rallies', title: 'Gare / Rally' },
-              { key: 'testLocations', title: 'Luoghi del Test' },
+              { key: 'testLocations', title: 'Luoghi Test' },
               { key: 'championships', title: 'Campionati' },
               { key: 'teams', title: 'Team' },
               { key: 'crews', title: 'Equipaggi' },
               { key: 'cars', title: 'Vetture' },
-              { key: 'defectTypes', title: 'Tipologie Difettosità' }
-            ].map((grp) => (
+              { key: 'defectTypes', title: 'Tipologie Difettosità' },
+              { key: 'outcomes', title: 'Esiti Intervento' }
+            ].map((listCfg) => (
               <div
-                key={grp.key}
+                key={listCfg.key}
                 className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3"
               >
                 <h3 className="text-xs font-black uppercase tracking-wider text-slate-900">
-                  {grp.title} ({(data[grp.key] || []).length})
+                  {listCfg.title} ({(data[listCfg.key] || []).length})
                 </h3>
-                <ul className="space-y-1 text-xs text-slate-700 max-h-48 overflow-y-auto">
-                  {(data[grp.key] || []).map((item) => (
+                <ul className="space-y-1.5 max-h-52 overflow-y-auto text-xs">
+                  {(data[listCfg.key] || []).map((item) => (
                     <li
                       key={item}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/60"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/70 flex items-center justify-between gap-2"
                     >
-                      {item}
+                      <span className="truncate text-slate-800 font-medium">{item}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setData((prev) => ({
+                            ...prev,
+                            [listCfg.key]: (prev[listCfg.key] || []).filter((x) => x !== item)
+                          }))
+                        }
+                        className="text-slate-400 hover:text-red-600 text-xs font-bold"
+                        title="Rimuovi voce"
+                      >
+                        ×
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -6355,30 +6341,33 @@ function RacingServiceHubApp() {
           </div>
         )}
 
-        {activeTab === 'profile' && activeProfileAccount && draftProfile && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                <div>
-                  <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-amber-500" />
-                    <span>Cassaforte Cifrata Documenti &amp; Dati Sensibili (AES-GCM)</span>
+        {activeTab === 'profile' && draftProfile && (
+          <div className="max-w-3xl mx-auto space-y-6">
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-500" />
+                  <h2 className="text-sm font-black uppercase tracking-wide text-slate-900">
+                    Cassaforte Cifrata End-to-End (AES-GCM 256-bit)
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Con una chiave privata impostata qui, password, residenza e foto dei documenti
-                    vengono cifrati sul dispositivo prima di andare sul cloud.
-                  </p>
                 </div>
                 <span
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
                     vaultKey
                       ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-900'
+                      : 'bg-amber-100 text-amber-800'
                   }`}
                 >
-                  {vaultKey ? 'CHIAVE ATTIVA IN SESSIONE' : 'CHIAVE NON IMPOSTATA'}
+                  {vaultKey ? 'Cifratura Attiva' : 'Chiave Non Impostata'}
                 </span>
               </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed">
+                I dati anagrafici, le password e le foto dei documenti d&apos;identità vengono cifrati
+                localmente nel browser con <strong>AES-GCM-256</strong> prima di essere inviati al
+                database cloud. Anche in caso di accesso al database esterno, i documenti restano
+                illeggibili senza questa chiave segreta.
+              </p>
 
               {vaultUnlockError && (
                 <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
@@ -6386,57 +6375,53 @@ function RacingServiceHubApp() {
                 </div>
               )}
 
-              <form onSubmit={handleUnlockVault} className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="password"
-                  value={vaultKeyInput}
-                  onChange={(e) => setVaultKeyInput(e.target.value)}
-                  placeholder={
-                    vaultKey
-                      ? 'Inserisci una nuova chiave per aggiornare la cifratura...'
-                      : 'Imposta o inserisci la chiave segreta del team/cassaforte...'
-                  }
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black shrink-0"
-                >
-                  {vaultKey ? 'Aggiorna Chiave' : 'Attiva Cifratura / Sblocca'}
-                </button>
-                {vaultKey && (
+              {vaultKey ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                  <span className="font-semibold text-emerald-900">
+                    La chiave di cifratura è attiva per questa sessione: ogni modifica ai dati
+                    personali o ai documenti viene salvata cifrata.
+                  </span>
                   <button
                     type="button"
                     onClick={handleLockVault}
-                    className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold shrink-0"
                   >
-                    Blocca Chiave
+                    Blocca Cassaforte
                   </button>
-                )}
-              </form>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
-              <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
-                    <Wrench className="w-4 h-4 text-amber-500" />
-                    <span>Dati Personali &amp; Profilo Operatore</span>
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Aggiorna anagrafica, residenza, mansione e foto dei documenti, poi clicca su{' '}
-                    <strong>Aggiorna Dati</strong>.
-                  </p>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handleSaveProfileDetails}
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-sm flex items-center gap-1.5"
+              ) : (
+                <form
+                  onSubmit={handleUnlockVault}
+                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Aggiorna Dati</span>
-                </button>
+                  <input
+                    type="password"
+                    value={vaultKeyInput}
+                    onChange={(e) => setVaultKeyInput(e.target.value)}
+                    placeholder="Inserisci chiave segreta del team (min. 4 caratteri)..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black shrink-0"
+                  >
+                    Attiva / Sblocca Cifratura
+                  </button>
+                </form>
+              )}
+            </section>
+
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-amber-500" />
+                  <h2 className="text-sm font-black uppercase tracking-wide text-slate-900">
+                    Dati Personali &amp; Documenti Operatore
+                  </h2>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-900 text-amber-400">
+                  {draftProfile.role}
+                </span>
               </div>
 
               {profileSaveFeedback && (
@@ -6445,7 +6430,7 @@ function RacingServiceHubApp() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                     Nome e Cognome
@@ -6456,7 +6441,7 @@ function RacingServiceHubApp() {
                     onChange={(e) =>
                       setDraftProfile((prev) => ({ ...prev, name: e.target.value }))
                     }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
                   />
                 </div>
 
@@ -6470,8 +6455,7 @@ function RacingServiceHubApp() {
                     onChange={(e) =>
                       setDraftProfile((prev) => ({ ...prev, role: e.target.value }))
                     }
-                    placeholder="Es. Tecnico Elettronica"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
                   />
                 </div>
 
@@ -6485,7 +6469,7 @@ function RacingServiceHubApp() {
                     onChange={(e) =>
                       setDraftProfile((prev) => ({ ...prev, birthDate: e.target.value }))
                     }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
                   />
                 </div>
 
@@ -6499,8 +6483,8 @@ function RacingServiceHubApp() {
                     onChange={(e) =>
                       setDraftProfile((prev) => ({ ...prev, birthPlace: e.target.value }))
                     }
-                    placeholder="Es. Milano"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                    placeholder="Comune e Provincia"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
                   />
                 </div>
 
@@ -6512,23 +6496,16 @@ function RacingServiceHubApp() {
                     type="text"
                     value={draftProfile.residenceAddress || ''}
                     onChange={(e) =>
-                      setDraftProfile((prev) => ({
-                        ...prev,
-                        residenceAddress: e.target.value
-                      }))
+                      setDraftProfile((prev) => ({ ...prev, residenceAddress: e.target.value }))
                     }
-                    placeholder="Es. Via Roma 12, 10121 Torino (TO)"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                    placeholder="Via/Piazza, Civico, CAP, Città (PR)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
                   />
                 </div>
-              </div>
 
-              <div className="pt-4 border-t border-slate-100 space-y-4">
-                <h3 className="text-sm font-black text-slate-900">Documenti &amp; Foto Operatore</h3>
-
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="sm:col-span-2 space-y-2">
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                    Documento Principale (Passaporto / Carta d&apos;Identità / Patente)
+                    Documento Principale (Carta d&apos;Identità / Passaporto)
                   </label>
                   <input
                     type="text"
@@ -6536,13 +6513,18 @@ function RacingServiceHubApp() {
                     onChange={(e) =>
                       setDraftProfile((prev) => ({ ...prev, mainDocument: e.target.value }))
                     }
-                    placeholder="Es. Passaporto n. YA1234567 — scadenza 10/2030..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:border-amber-500 outline-none"
+                    placeholder="Numero documento, ente rilasciante e data scadenza"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
                   />
 
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="px-3 py-2 rounded-xl bg-white hover:bg-amber-50 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer">
-                      <span>Carica Foto Documento Principale</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-amber-50 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer">
+                      <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
+                      <span>
+                        {draftProfile.mainDocumentPhoto
+                          ? 'Sostituisci Foto Documento'
+                          : 'Carica Foto Documento'}
+                      </span>
                       <input
                         type="file"
                         accept="image/*"
@@ -6566,7 +6548,7 @@ function RacingServiceHubApp() {
                         onClick={() =>
                           setDraftProfile((prev) => ({ ...prev, mainDocumentPhoto: '' }))
                         }
-                        className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold"
+                        className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold"
                       >
                         Rimuovi Foto
                       </button>
@@ -6574,7 +6556,7 @@ function RacingServiceHubApp() {
                   </div>
 
                   {draftProfile.mainDocumentPhoto && (
-                    <div className="pt-2 space-y-1.5">
+                    <div className="pt-1 flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() =>
@@ -6583,115 +6565,30 @@ function RacingServiceHubApp() {
                             'documento_principale.png'
                           )
                         }
-                        className="inline-block text-left"
+                        className="block text-left"
+                        title="Apri foto ingrandita"
                       >
                         <img
                           src={draftProfile.mainDocumentPhoto}
                           alt="Foto documento principale"
-                          className="max-h-48 rounded-xl border border-slate-300 object-contain bg-white"
+                          className="max-h-40 rounded-xl border border-slate-200 object-contain bg-slate-50"
                         />
                       </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-3 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                    Documenti Aggiuntivi con Foto ({(draftProfile.extraDocuments || []).length})
-                  </label>
-                  <form onSubmit={handleAddExtraDocument} className="space-y-2.5">
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                      <input
-                        type="text"
-                        value={newExtraDocName}
-                        onChange={(e) => setNewExtraDocName(e.target.value)}
-                        placeholder="Es. Passaporto, Carta d'Identità, Patente, Licenza..."
-                        className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:border-amber-500 outline-none"
-                      />
-                      <label className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer text-center shrink-0">
-                        <span>{newExtraDocPhoto ? 'Foto Pronta ✓' : 'Allega Foto'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            readImageAsDataUrl(f, (imgUrl) => {
-                              setNewExtraDocPhoto(imgUrl);
-                              showToast('Foto documento caricata');
-                            });
-                          }}
-                        />
-                      </label>
                       <button
-                        type="submit"
-                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1 shrink-0"
+                        type="button"
+                        onClick={() => {
+                          downloadSingleImage(
+                            draftProfile.mainDocumentPhoto,
+                            'documento_principale.png'
+                          );
+                          showToast('Foto documento salvata');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold flex items-center gap-1"
                       >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Aggiungi</span>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Salva Foto</span>
                       </button>
                     </div>
-
-                    {newExtraDocPhoto && (
-                      <div className="flex items-center gap-3 pt-1">
-                        <img
-                          src={newExtraDocPhoto}
-                          alt="Anteprima nuovo documento"
-                          className="h-16 rounded-lg border border-slate-300 object-contain bg-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setNewExtraDocPhoto('')}
-                          className="text-[11px] font-bold text-red-600 hover:text-red-800"
-                        >
-                          Annulla foto allegata
-                        </button>
-                      </div>
-                    )}
-                  </form>
-
-                  {(draftProfile.extraDocuments || []).length > 0 && (
-                    <ul className="space-y-2 pt-1">
-                      {(draftProfile.extraDocuments || []).map((docItem, idx) => {
-                        const isObj = typeof docItem === 'object' && docItem !== null;
-                        const labelText = isObj ? docItem.label : String(docItem);
-                        const photoSrc = isObj ? docItem.photoDataUrl : '';
-                        return (
-                          <li
-                            key={isObj ? docItem.id || idx : `${labelText}-${idx}`}
-                            className="p-3 rounded-xl bg-white border border-slate-200 flex items-start justify-between gap-3 text-xs"
-                          >
-                            <div className="space-y-2 min-w-0">
-                              <div className="font-bold text-slate-900">{labelText}</div>
-                              {photoSrc && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleOpenPhotoViewer(photoSrc, `${labelText || 'documento'}.png`)
-                                  }
-                                  className="inline-block text-left"
-                                >
-                                  <img
-                                    src={photoSrc}
-                                    alt={labelText}
-                                    className="max-h-36 rounded-lg border border-slate-200 object-contain bg-slate-50"
-                                  />
-                                </button>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveExtraDocument(idx)}
-                              className="text-slate-400 hover:text-red-600 shrink-0"
-                              title="Rimuovi documento"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
                   )}
                 </div>
               </div>
@@ -6700,35 +6597,162 @@ function RacingServiceHubApp() {
                 <button
                   type="button"
                   onClick={handleSaveProfileDetails}
-                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-sm flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-sm"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Aggiorna Dati</span>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Salva Dati Personali</span>
                 </button>
               </div>
+            </section>
 
-              <div className="pt-4 border-t border-slate-100 space-y-3">
-                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-amber-500" />
-                  <span>Modifica Password</span>
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-sm font-black uppercase tracking-wide text-slate-900">
+                  Altri Documenti e Abilitazioni
                 </h3>
+                <p className="text-[11px] text-slate-500">
+                  Patente, tessera sanitaria, licenze sportive, passaporto o certificati medici,
+                  con possibilità di allegare la foto del documento.
+                </p>
+              </div>
 
-                {passwordFeedback && (
-                  <div
-                    className={`p-2.5 rounded-xl text-xs font-semibold border ${
-                      passwordFeedback.type === 'error'
-                        ? 'bg-red-50 border-red-200 text-red-700'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    }`}
+              <form
+                onSubmit={handleAddExtraDocument}
+                className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200"
+              >
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={newExtraDocName}
+                    onChange={(e) => setNewExtraDocName(e.target.value)}
+                    placeholder="Es. Patente B n. AB123456 - Scad. 10/2030"
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:border-amber-500 outline-none"
+                  />
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-50 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer shrink-0">
+                    <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
+                    <span>{newExtraDocPhoto ? 'Foto Pronta' : 'Allega Foto'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        readImageAsDataUrl(f, (imgUrl) => setNewExtraDocPhoto(imgUrl));
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black flex items-center justify-center gap-1.5 shrink-0"
                   >
-                    {passwordFeedback.text}
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Aggiungi</span>
+                  </button>
+                </div>
+
+                {newExtraDocPhoto && (
+                  <div className="flex items-center gap-3 pt-1">
+                    <img
+                      src={newExtraDocPhoto}
+                      alt="Anteprima nuovo documento"
+                      className="w-16 h-16 rounded-lg object-cover border border-slate-300 bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setNewExtraDocPhoto('')}
+                      className="text-xs font-bold text-red-600 hover:text-red-800"
+                    >
+                      Rimuovi foto selezionata
+                    </button>
                   </div>
                 )}
+              </form>
 
-                <form
-                  onSubmit={handleChangePassword}
-                  className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end"
+              {(draftProfile.extraDocuments || []).length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  Nessun documento aggiuntivo registrato.
+                </p>
+              ) : (
+                <ul className="space-y-2.5 text-xs">
+                  {(draftProfile.extraDocuments || []).map((docItem, idx) => {
+                    const isObj = docItem && typeof docItem === 'object';
+                    const docLabel = isObj ? docItem.label : String(docItem);
+                    const docPhoto = isObj ? docItem.photoDataUrl : '';
+                    return (
+                      <li
+                        key={isObj ? docItem.id || idx : `${docLabel}-${idx}`}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-800">{docLabel}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveExtraDocument(idx)}
+                            className="text-slate-400 hover:text-red-600 p-1"
+                            title="Rimuovi documento"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {docPhoto && (
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenPhotoViewer(docPhoto, `documento_${idx + 1}.png`)
+                              }
+                              className="block text-left"
+                              title="Apri foto ingrandita"
+                            >
+                              <img
+                                src={docPhoto}
+                                alt={docLabel}
+                                className="max-h-36 rounded-lg border border-slate-200 object-contain bg-white"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                downloadSingleImage(docPhoto, `documento_${idx + 1}.png`);
+                                showToast('Foto documento salvata');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 text-[11px] font-bold flex items-center gap-1"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Salva Foto</span>
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+                <KeyRound className="w-4 h-4 text-amber-500" />
+                <h3 className="text-sm font-black uppercase tracking-wide text-slate-900">
+                  Sicurezza &amp; Modifica Password
+                </h3>
+              </div>
+
+              {passwordFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold border ${
+                    passwordFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
                 >
+                  {passwordFeedback.text}
+                </div>
+              )}
+
+              <form onSubmit={handleChangePassword} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                       Nuova Password
@@ -6738,70 +6762,78 @@ function RacingServiceHubApp() {
                       value={newPasswordInput}
                       onChange={(e) => setNewPasswordInput(e.target.value)}
                       placeholder="Minimo 4 caratteri..."
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:border-amber-500 outline-none"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:border-amber-500 outline-none"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                      Conferma Password
+                      Conferma Nuova Password
                     </label>
                     <input
                       type="password"
                       value={confirmNewPasswordInput}
                       onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
-                      placeholder="Ripeti password..."
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:border-amber-500 outline-none"
+                      placeholder="Ripeti la nuova password..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:border-amber-500 outline-none"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black"
-                  >
-                    Aggiorna Password
-                  </button>
-                </form>
-              </div>
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black"
+                >
+                  Aggiorna Password
+                </button>
+              </form>
+            </section>
 
-              <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <section className="bg-white rounded-2xl border border-red-200 p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-black text-red-700">Elimina Account</div>
+                  <h3 className="text-sm font-black uppercase tracking-wide text-red-700">
+                    Eliminazione Account
+                  </h3>
                   <p className="text-[11px] text-slate-500">
-                    Rimuove il tuo profilo operatore dall&apos;elenco accessi.
+                    Rimuove il tuo profilo operatore dall&apos;elenco degli account di accesso.
                   </p>
                 </div>
-
-                {!confirmDeleteAccount ? (
+                {!confirmDeleteAccount && (
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteAccount(true)}
-                    className="px-4 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold flex items-center gap-1.5"
+                    className="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold flex items-center gap-1.5"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Elimina Account</span>
                   </button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-3 py-2 text-xs">
-                    <span className="font-semibold text-red-900">
-                      Confermi l&apos;eliminazione di <strong>{activeProfileAccount.name}</strong>?
-                    </span>
+                )}
+              </div>
+
+              {confirmDeleteAccount && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <span className="font-semibold text-red-900">
+                    Confermi di voler eliminare definitivamente l&apos;account{' '}
+                    <strong>{activeProfileAccount?.name}</strong>?
+                  </span>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={handleDeleteCurrentAccount}
-                      className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-black"
+                      className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black"
                     >
-                      Conferma
+                      Sì, Elimina Account
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteAccount(false)}
-                      className="px-3 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold"
+                      className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold"
                     >
                       Annulla
                     </button>
                   </div>
-                )}
-              </div>
-            </div>
+                </div>
+              )}
+            </section>
           </div>
         )}
       </main>
