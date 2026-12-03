@@ -1,17 +1,37 @@
 name: Deploy RacingService Hub to Cloudflare
-on: [push]
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: racingservicehub-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
-      - run: npm ci && npm run build
+
+      - run: npm ci
+
+      - run: npm run build
+        env:
+          VITE_ENABLE_TRIP_WRITE: "true"
+          VITE_ENABLE_ACCOUNT_WRITE: "true"
+
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --assets=dist --name=racingservicehub --compatibility-date=2026-11-30
+          wranglerVersion: "4.170.0"
+          command: deploy --keep-vars

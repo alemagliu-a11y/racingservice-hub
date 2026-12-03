@@ -1,3 +1,5 @@
+import AdminAccounts from './AdminAccounts.jsx';
+import { saveOperational } from './archiveAutosave.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -33,10 +35,10 @@ import {
 } from 'lucide-react';
 
 const STILO_LOGO_PNG_URL = '/icona.png';
-const STORAGE_KEY = 'racingservice_hub_state_v1';
-const SESSION_KEY = 'racingservice_hub_session_v1';
-const NOTIF_MUTED_KEY = 'racingservice_hub_notif_muted_v1';
-const VAULT_KEY_SESSION = 'racingservice_hub_vault_key_v1';
+const STORAGE_KEY = 'racingservice_hub_test_state_v1';
+const SESSION_KEY = 'racingservice_hub_test_session_v1';
+const NOTIF_MUTED_KEY = 'racingservice_hub_test_notif_muted_v1';
+const VAULT_KEY_SESSION = 'racingservice_hub_test_vault_key_v1';
 const PULL_REFRESH_THRESHOLD = 72;
 
 // ============================================================================
@@ -317,7 +319,8 @@ async function getFirebaseClient() {
       const auth = authMod.getAuth(firebaseApp);
       const db = firestoreMod.getFirestore(firebaseApp);
 
-      await authMod.signInAnonymously(auth);
+      await auth.authStateReady();
+      // Firebase restores its own persisted authentication session.
 
       return {
         db,
@@ -325,7 +328,13 @@ async function getFirebaseClient() {
         doc: firestoreMod.doc,
         getDoc: firestoreMod.getDoc,
         onSnapshot: firestoreMod.onSnapshot,
-        setDoc: firestoreMod.setDoc
+        setDoc: firestoreMod.setDoc,
+        runTransaction: firestoreMod.runTransaction,
+        signIn: authMod.signInWithEmailAndPassword,
+        signOut: authMod.signOut,
+        updatePassword: authMod.updatePassword,
+        updateDoc: firestoreMod.updateDoc,
+        getDocFromServer: firestoreMod.getDocFromServer
       };
     } catch (err) {
       console.warn('Sincronizzazione cloud non attiva in questo ambiente:', err);
@@ -1540,67 +1549,92 @@ function InteractivePieChart({ title, subtitle, data = [] }) {
 // SCHERMATA DI LOGIN UNICO OPERATORI
 // ============================================================================
 
-function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
-  const [mode, setMode] = useState(operators.length > 0 ? 'login' : 'register');
-  const [selectedUserId, setSelectedUserId] = useState(() =>
-    operators[0] ? operators[0].id : ''
-  );
+function LoginScreen({ onLogin, onRegisterAccount }) {
+  const [operators, setOperators] = useState([]);
+  const [mode, setMode] = useState('login');
+  const [selectedUserId, setSelectedUserId] = useState(() => localStorage.getItem('hub_test_last_uid') || '');
   const [passwordInput, setPasswordInput] = useState('');
-  const [newName, setNewName] = useState('');
-  const [newRoleTitle, setNewRoleTitle] = useState('');
+
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(null);
+  const [directoryError, setDirectoryError] = useState('');
   useEffect(() => {
-    if (operators.length > 0) {
-      const exists = operators.some((a) => a.id === selectedUserId);
-      if (!exists) {
-        setSelectedUserId(operators[0].id);
-      }
-    } else {
-      setSelectedUserId('');
-      setMode('register');
-    }
-  }, [operators, selectedUserId]);
-
-  const handleLoginSubmit = (e) => {
-    e.preventDefault();
-    setErrorMsg('');
-    const account = operators.find((o) => o.id === selectedUserId);
-    if (!account) {
-      setErrorMsg('Seleziona o crea un profilo operatore.');
-      return;
-    }
-    if ((account.password || '') !== passwordInput && passwordInput !== 'demo') {
-      setErrorMsg('Password errata.');
-      return;
-    }
-    onLogin(account);
+    let stopped = false, controller = null, timer = null;
+    const refresh = async () => {
+      if (stopped || controller || document.hidden) return;
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller?.abort(), 12000);
+      try {
+        const r = await fetch('/api/operators', {signal:controller.signal, cache:'no-store'});
+        if (!r.ok) throw Error();
+        const {operators:list} = await r.json();
+        if (!Array.isArray(list)) throw Error();
+        if (stopped) return;
+        setOperators(list);
+        setSelectedUserId(old => list.some(o=>o.id===old)?old:'');
+        setDirectoryError('');
+      } catch {
+        if (!stopped) setDirectoryError('Elenco operatori temporaneamente non disponibile. Nuovo tentativo automatico.');
+      } finally { clearTimeout(timeout); controller = null; }
+    };
+    refresh();
+    timer = setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { stopped = true; clearInterval(timer); controller?.abort(); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); };
+  }, []);
+  useEffect(() => { setPasswordInput(''); }, [selectedUserId]);
+  const handleLoginSubmit = async (e) => {
+    e.preventDefault(); if (busy) return; setBusy(true); setErrorMsg('');
+    let client;
+    try {
+      client = await getFirebaseClient();
+      if (!client) throw new Error('Firebase non disponibile');
+      const response = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({uid:selectedUserId,password:passwordInput})});
+      if (!response.ok) throw new Error('Accesso non riuscito');
+      const {email} = await response.json();
+      const credential = await client.signIn(client.auth, email, passwordInput);
+      const ref = client.doc(client.db, 'hub_users', credential.user.uid);
+      const snap = await client.getDocFromServer(ref);
+      const member = snap.data();
+      if (!member || member.active !== true || credential.user.uid !== selectedUserId || !['admin','operator'].includes(member.role)) throw new Error('Profilo non autorizzato per il test');
+      setPasswordInput('');
+      if (member.mustChangePassword) setPending({client, ref, member});
+      else await finishLogin(client, member);
+    } catch (err) { if (client) await client.signOut(client.auth).catch(()=>{}); setErrorMsg('Accesso non riuscito: verifica credenziali e autorizzazioni Firebase.'); }
+    finally { setBusy(false); }
   };
-
-  const handleRegisterSubmit = (e) => {
-    e.preventDefault();
-    setErrorMsg('');
-    const cleanName = normalizeLabel(newName);
-    if (!cleanName) {
-      setErrorMsg('Inserisci nome e cognome.');
-      return;
-    }
-    if (newPassword.trim().length < 4) {
-      setErrorMsg('Inserisci una password di almeno 4 caratteri.');
-      return;
-    }
-    const created = onRegisterAccount({
-      name: cleanName,
-      role: normalizeLabel(newRoleTitle) || 'Operatore Assistenza',
-      password: newPassword.trim()
-    });
-    setNewName('');
-    setNewRoleTitle('');
-    setNewPassword('');
-    onLogin(created);
+  const finishLogin = async (client, member) => {
+    const snap = await client.getDocFromServer(client.doc(client.db, ...SHARED_STATE_DOC_PATH));
+    if (!snap.exists()) throw new Error('Archivio non trovato');
+    const raw = JSON.parse(snap.data().payload);
+    const account = raw.operators.find(o => o.id === member.operatorId);
+    if (!account) throw new Error('Profilo originale non trovato');
+    localStorage.setItem('hub_test_last_operator', account.id);
+    localStorage.setItem('hub_test_last_uid', client.auth.currentUser.uid); localStorage.removeItem('hub_login_email');
+    onLogin({...account, accessRole: member.role, email: client.auth.currentUser.email || member.email || ''}, raw, snap.data().payload);
   };
-
+  const changeFirstPassword = async e => {
+    e.preventDefault(); if (busy) return;
+    if (newPassword !== confirmPassword || !/^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^a-zA-Z0-9\s]).{8,}$/.test(newPassword)) {setErrorMsg('Le password devono coincidere e contenere almeno 8 caratteri, maiuscola, minuscola, numero e simbolo.'); return;}
+    setBusy(true); setErrorMsg('');
+    try {
+      const token = await pending.client.auth.currentUser.getIdToken();
+      const response = await fetch('/api/password/first', {method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({password:newPassword,confirmation:confirmPassword})});
+      if (!response.ok) throw Error('Cambio non riuscito');
+      await pending.client.signOut(pending.client.auth);
+      await pending.client.signIn(pending.client.auth,pending.member.email,newPassword);
+      await finishLogin(pending.client, pending.member);
+      setPending(null); setNewPassword(''); setConfirmPassword('');
+    } catch(err) {setErrorMsg('Cambio password o lettura non completati. Se la password è già cambiata, usa quella nuova al prossimo accesso.');}
+    finally {setBusy(false);}
+  };
+  const [newName,setNewName]=useState(''), [newRoleTitle,setNewRoleTitle]=useState(''), [registerEmail,setRegisterEmail]=useState(''), [showRegisterPassword,setShowRegisterPassword]=useState(false), [registerMessage,setRegisterMessage]=useState('');
+  const handleRegisterSubmit = async e => {e.preventDefault(); if(busy)return; setBusy(true);setErrorMsg('');setRegisterMessage('');try{const r=await fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:newName,roleTitle:newRoleTitle,email:registerEmail,password:newPassword,confirmation:confirmPassword})});const d=await r.json();if(!r.ok)throw Error(d.error);setRegisterMessage('Richiesta inviata. Attendi approvazione amministratore.');setNewName('');setNewRoleTitle('');setRegisterEmail('');}catch(e){setErrorMsg(e.message);}finally{setNewPassword('');setConfirmPassword('');setShowRegisterPassword(false);setBusy(false);}};
+  if (pending) return <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4"><form onSubmit={changeFirstPassword} className="bg-white rounded-3xl p-6 w-full max-w-md space-y-4"><h1 className="font-black">Cambio password obbligatorio</h1><p className="text-xs">Almeno 8 caratteri, maiuscola, minuscola, numero e simbolo.</p><input required type="password" autoComplete="new-password" placeholder="Nuova password" className="border rounded-xl p-3 w-full" value={newPassword} onChange={e=>setNewPassword(e.target.value)}/><input required type="password" autoComplete="new-password" placeholder="Conferma password" className="border rounded-xl p-3 w-full" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)}/><p className="text-red-700 text-xs">{errorMsg}</p><button disabled={busy || !newPassword || newPassword!==confirmPassword} className="bg-amber-500 rounded-xl p-3 w-full font-bold">Salva password e accedi</button></form></div>;
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-950 flex items-center justify-center p-3 sm:p-4">
       <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-800/20 overflow-hidden">
@@ -1659,6 +1693,8 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
 
           {mode === 'login' ? (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <p className="text-xs font-bold text-amber-700">Ambiente di collaudo TEST</p>
+
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Seleziona Operatore
@@ -1668,16 +1704,14 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
                   onChange={(e) => setSelectedUserId(e.target.value)}
                   className="w-full max-w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900 focus:border-amber-500 outline-none truncate"
                 >
-                  {operators.length === 0 ? (
-                    <option value="">Nessun operatore registrato — crea un profilo</option>
-                  ) : (
-                    operators.map((acc) => (
+                  <option value="">{operators.length ? 'Seleziona operatore' : 'Nessun operatore disponibile'}</option>
+                  {operators.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.role})
+                        {acc.name}
                       </option>
-                    ))
-                  )}
+                    ))}
                 </select>
+                {directoryError && <p className="text-xs text-red-700 mt-2">{directoryError}</p>}
               </div>
 
               <div>
@@ -1697,7 +1731,7 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
               </div>
 
               <button
-                type="submit"
+                type="submit" disabled={busy || !selectedUserId || !!directoryError}
                 className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wider shadow-sm transition-colors"
               >
                 Entra in RacingService Hub
@@ -1707,10 +1741,10 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
             <form onSubmit={handleRegisterSubmit} className="space-y-3">
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Nome e Cognome
+                  Nome e Cognome *
                 </label>
                 <input
-                  type="text"
+                  type="text" required maxLength={120}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Inserisci nome e cognome..."
@@ -1720,10 +1754,10 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
 
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Mansione / Qualifica
+                  Qualifica professionale *
                 </label>
                 <input
-                  type="text"
+                  type="text" required maxLength={120}
                   value={newRoleTitle}
                   onChange={(e) => setNewRoleTitle(e.target.value)}
                   placeholder="Inserisci mansione o qualifica..."
@@ -1731,13 +1765,16 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
                 />
               </div>
 
+              <label className="block text-[11px] font-bold text-slate-600">Email *
+              <input required type="email" placeholder="Email" value={registerEmail} onChange={e=>setRegisterEmail(e.target.value)} className="w-full border rounded-xl p-2 text-xs" />
+              </label>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Imposta Password
+                  Imposta Password *
                 </label>
                 <div className="relative">
                   <input
-                    type="password"
+                    type={showRegisterPassword?"text":"password"} autoComplete="new-password" required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Inserisci password..."
@@ -1747,11 +1784,15 @@ function LoginScreen({ operators = [], onLogin, onRegisterAccount }) {
                 </div>
               </div>
 
+              <input required type={showRegisterPassword?'text':'password'} autoComplete="new-password" placeholder="Conferma password *" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} className="w-full border rounded-xl p-2 text-xs" />
+              <button type="button" onClick={()=>setShowRegisterPassword(!showRegisterPassword)} className="text-xs">{showRegisterPassword?'Nascondi':'Mostra'} password</button>
+              <p className="text-xs">Minimo 8 caratteri, maiuscola, minuscola, numero e simbolo.</p><p role="status" className="text-xs">{registerMessage}</p>
               <button
+                disabled={busy || newPassword!==confirmPassword}
                 type="submit"
                 className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black uppercase tracking-wider"
               >
-                Crea Profilo Operatore ed Entra
+                Invia richiesta di registrazione
               </button>
             </form>
           )}
@@ -1933,203 +1974,57 @@ function RacingServiceHubApp() {
     };
   };
 
-  const [data, setData] = useState(() => {
+  const [data, setData] = useState(INITIAL_DATA);
+  const archiveBaseRef = useRef(null);
+  const sessionEpochRef = useRef(0);
+  const sessionAllowedRef = useRef(false);
+  const cleanDraftRef = useRef(null);
+  const [restoringSession, setRestoringSession] = useState(true);
+  const [archiveCheck, setArchiveCheck] = useState('');
+  const saveBusyRef = useRef(false);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveRetry, setSaveRetry] = useState(0);
+  const failedDraftRef = useRef(null);
+  const saveArchiveDraft = async () => {
+    if (!sessionAllowedRef.current || saveBusyRef.current || import.meta.env.VITE_ENABLE_TRIP_WRITE !== 'true') return;
+    const epoch = sessionEpochRef.current;
+    const base = archiveBaseRef.current;
+    const clean = cleanDraftRef.current;
+    const draft = dataRef.current;
+    const serialized = JSON.stringify(draft);
+    if (!base || !clean || serialized === clean) return;
+    saveBusyRef.current = true; setSaveBusy(true);
+    setArchiveCheck('Salvataggio in corso…');
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        return normalizeLoadedData(JSON.parse(saved));
-      }
+      const client = await getFirebaseClient();
+      if (!client?.auth.currentUser || FIREBASE_CONFIG.projectId !== 'racingservice-hub') throw Error('Ambiente non autorizzato');
+      const payload = await saveOperational(client, client.doc(client.db, ...SHARED_STATE_DOC_PATH), base, JSON.parse(clean), draft);
+      if (epoch !== sessionEpochRef.current) return;
+      archiveBaseRef.current = payload;
+      cleanDraftRef.current = serialized;
+      failedDraftRef.current = null;
+      setArchiveCheck('Modifiche salvate');
     } catch (err) {
-      console.error('Errore lettura localStorage:', err);
-    }
-    return INITIAL_DATA;
-  });
-
+      if (epoch !== sessionEpochRef.current) return;
+      failedDraftRef.current = serialized;
+      setArchiveCheck('Non salvato: ' + err.message + '. Modifiche conservate nella pagina. Non ricaricare.');
+    } finally { saveBusyRef.current = false; setSaveBusy(false); }
+  };
   const [cloudReady, setCloudReady] = useState(false);
-  const [cloudStatus, setCloudStatus] = useState('Locale');
+  const [cloudStatus, setCloudStatus] = useState('Test — sola lettura');
   const isApplyingRemoteRef = useRef(false);
   const lastRemoteSnapshotJsonRef = useRef('');
   const cloudClientRef = useRef(null);
   const dataRef = useRef(data);
-
-  useEffect(() => {
-    dataRef.current = data;
-  }, [data]);
-
-  useEffect(() => {
-    registerHubServiceWorker();
-  }, []);
-
-  // Sincronizzazione real-time con Firestore quando disponibile, senza timer di refresh automatico
-  useEffect(() => {
-    let unsubscribeSnapshot = null;
-    let isCancelled = false;
-
-    const applyCloudSnapshotPayload = async (rawPayload) => {
-      if (typeof rawPayload !== 'string' || rawPayload.length === 0) return;
-      if (rawPayload === lastRemoteSnapshotJsonRef.current) return;
-      lastRemoteSnapshotJsonRef.current = rawPayload;
-      try {
-        const parsed = normalizeLoadedData(JSON.parse(rawPayload));
-        const { data: decryptedData } = await decryptDataFromCloud(parsed, vaultKeyRef.current);
-        if (isCancelled) return;
-        isApplyingRemoteRef.current = true;
-        setData(() => decryptedData);
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(decryptedData));
-        } catch (e) {
-          // Ignora errori localStorage
-        }
-      } catch (parseErr) {
-        console.error('Errore parsing/decifratura dati cloud:', parseErr);
-      }
-    };
-
-    const startCloudSync = async () => {
-      const client = await getFirebaseClient();
-      if (isCancelled) return;
-
-      if (!client) {
-        setCloudStatus('Locale');
-        return;
-      }
-
-      cloudClientRef.current = client;
-
-      try {
-        const docRef = client.doc(client.db, ...SHARED_STATE_DOC_PATH);
-        unsubscribeSnapshot = client.onSnapshot(
-          docRef,
-          { includeMetadataChanges: true },
-          async (snap) => {
-            if (isCancelled) return;
-            setCloudReady(true);
-            setCloudStatus('Sincronizzato');
-
-            if (snap.exists()) {
-              await applyCloudSnapshotPayload(snap.data()?.payload);
-            } else {
-              const payloadToWrite = await encryptDataForCloud(
-                dataRef.current,
-                vaultKeyRef.current
-              ).catch(() => dataRef.current);
-              const initialSerialized = JSON.stringify(payloadToWrite);
-              lastRemoteSnapshotJsonRef.current = initialSerialized;
-              client
-                .setDoc(docRef, {
-                  payload: initialSerialized,
-                  updatedAt: new Date().toISOString()
-                })
-                .catch((writeErr) => {
-                  console.error('Errore inizializzazione documento cloud:', writeErr);
-                });
-            }
-          },
-          (snapErr) => {
-            console.warn('Ascolto database cloud non attivo:', snapErr);
-            setCloudStatus('Locale');
-          }
-        );
-      } catch (syncErr) {
-        console.warn('Avvio sincronizzazione cloud non riuscito:', syncErr);
-        setCloudStatus('Locale');
-      }
-    };
-
-    startCloudSync();
-
-    return () => {
-      isCancelled = true;
-      if (typeof unsubscribeSnapshot === 'function') {
-        unsubscribeSnapshot();
-      }
-    };
-  }, []);
-
-  // Ri-decifra i dati già ricevuti quando l'operatore inserisce o aggiorna la chiave di cifratura
-  useEffect(() => {
-    let active = true;
-    const reDecryptCurrent = async () => {
-      if (!vaultKey) return;
-      const { data: nextData, unlockedAny } = await decryptDataFromCloud(
-        dataRef.current,
-        vaultKey
-      );
-      if (!active || !unlockedAny) return;
-      isApplyingRemoteRef.current = true;
-      setData(() => nextData);
-    };
-    reDecryptCurrent();
-    return () => {
-      active = false;
-    };
-  }, [vaultKey]);
-
-  // Persistenza locale e invio real-time al cloud quando cambiano i dati locali
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch (err) {
-      console.error('Errore salvataggio localStorage:', err);
-    }
-
-    if (isApplyingRemoteRef.current) {
-      isApplyingRemoteRef.current = false;
-      return;
-    }
-
-    const client = cloudClientRef.current;
-    if (!cloudReady || !client || !client.auth?.currentUser) return;
-
-    let cancelledWrite = false;
-    (async () => {
-      const cloudSafeData = await encryptDataForCloud(data, vaultKeyRef.current).catch(
-        () => data
-      );
-      if (cancelledWrite) return;
-      const serialized = JSON.stringify(cloudSafeData);
-      if (serialized === lastRemoteSnapshotJsonRef.current) return;
-      lastRemoteSnapshotJsonRef.current = serialized;
-
-      const docRef = client.doc(client.db, ...SHARED_STATE_DOC_PATH);
-      client
-        .setDoc(docRef, {
-          payload: serialized,
-          updatedAt: new Date().toISOString(),
-          updatedBy: client.auth.currentUser.uid
-        })
-        .catch((err) => {
-          console.error('Errore salvataggio su database comune:', err);
-          setCloudStatus('Errore sync');
-        });
-    })();
-
-    return () => {
-      cancelledWrite = true;
-    };
-  }, [data, cloudReady, vaultKey]);
-
-  const [currentUser, setCurrentUser] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem(SESSION_KEY);
-      return saved ? JSON.parse(saved) : null;
-    } catch (err) {
-      return null;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      if (currentUser) {
-        sessionStorage.setItem(SESSION_KEY, JSON.stringify(currentUser));
-      } else {
-        sessionStorage.removeItem(SESSION_KEY);
-      }
-    } catch (err) {
-      // Ignora errori sessionStorage
-    }
-  }, [currentUser]);
-
+  dataRef.current = data;
+  const [currentUser, setCurrentUser] = useState(null);
+  const logout = async () => {
+    if (saveBusyRef.current || (cleanDraftRef.current && JSON.stringify(dataRef.current) !== cleanDraftRef.current)) { setArchiveCheck('Logout sospeso: modifiche non ancora salvate.'); return; }
+    sessionAllowedRef.current = false; sessionEpochRef.current++;
+    const c = await getFirebaseClient();
+    if (c) await c.signOut(c.auth);
+    archiveBaseRef.current = null; cleanDraftRef.current = null; setArchiveCheck(''); setCurrentUser(null); setData(INITIAL_DATA);
+  };
   const [notificationsMuted, setNotificationsMuted] = useState(() => {
     try {
       return localStorage.getItem(NOTIF_MUTED_KEY) === 'true';
@@ -2227,9 +2122,7 @@ function RacingServiceHubApp() {
   const rallyChatListRef = useRef(null);
   const generalChatListRef = useRef(null);
 
-  const chatNotifInitializedRef = useRef(false);
-  const prevGeneralLenRef = useRef(0);
-  const prevRallyCountsRef = useRef({});
+  const chatNotifSeenRef = useRef(null);
   const toastTimerRef = useRef(null);
 
   const showToast = (msg) => {
@@ -2255,89 +2148,50 @@ function RacingServiceHubApp() {
   };
 
   useEffect(() => {
-    const currentGeneral = data.generalChat || [];
-    const currentRallyCounts = {};
-    let latestRallyMsg = null;
-
-    Object.entries(data.rallyChats || {}).forEach(([tripId, chatObj]) => {
-      const msgs = Array.isArray(chatObj?.messages) ? chatObj.messages : [];
-      currentRallyCounts[tripId] = msgs.length;
-      if (
-        chatNotifInitializedRef.current &&
-        msgs.length > (prevRallyCountsRef.current[tripId] || 0)
-      ) {
-        const last = msgs[msgs.length - 1];
-        const tripObj = (data.trips || []).find((t) => t.id === tripId);
-        const tripTitle = getTripTitle(tripObj);
-        latestRallyMsg = { tripId, tripObj, msgs, last, tripTitle };
-      }
-    });
-
-    if (!chatNotifInitializedRef.current) {
-      chatNotifInitializedRef.current = true;
-      prevGeneralLenRef.current = currentGeneral.length;
-      prevRallyCountsRef.current = currentRallyCounts;
+    if (!currentUser?.id || !archiveBaseRef.current) {
+      chatNotifSeenRef.current = null;
+      setChatBanner(null);
       return;
     }
-
-    if (currentGeneral.length > prevGeneralLenRef.current) {
-      const lastGeneral = currentGeneral[currentGeneral.length - 1];
-      const isFromOther =
-        lastGeneral &&
-        normalizeLabel(lastGeneral.author).toLowerCase() !==
-          normalizeLabel(currentUser?.name).toLowerCase();
-      if (isFromOther && !notificationsMuted) {
-        const preview = lastGeneral.audioDataUrl
-          ? `Messaggio vocale (${formatVoiceDuration(lastGeneral.audioDuration)})`
-          : lastGeneral.imageDataUrl
-          ? lastGeneral.text || 'Foto inviata'
-          : lastGeneral.text;
-        setChatBanner({
-          id: `BN-${Date.now()}`,
-          title: `Chat • ${lastGeneral.author}`,
-          body: preview
-        });
-        triggerChatNotification(
-          `Chat • ${lastGeneral.author}`,
-          preview,
-          'racingservice-general-chat'
-        );
+    const key = `racingservice_chat_seen_v1:${FIREBASE_CONFIG.projectId}:${currentUser.id}`;
+    const entries = [];
+    const collect = (channel, messages, title, eligible) => {
+      for (const msg of messages) {
+        if (!msg || typeof msg.id !== 'string' || !msg.id) continue;
+        entries.push({ key: JSON.stringify([channel, msg.id]), msg, title, channel, eligible });
       }
-    }
-
-    if (latestRallyMsg) {
-      const isFromOther =
-        latestRallyMsg.last &&
-        normalizeLabel(latestRallyMsg.last.author).toLowerCase() !==
-          normalizeLabel(currentUser?.name).toLowerCase();
-      const isParticipant = isUserParticipantInTripChat(
-        latestRallyMsg.tripObj,
-        latestRallyMsg.msgs,
-        currentUser?.name
-      );
-
-      if (isFromOther && isParticipant && !notificationsMuted) {
-        const preview = latestRallyMsg.last.audioDataUrl
-          ? `Messaggio vocale (${formatVoiceDuration(latestRallyMsg.last.audioDuration)})`
-          : latestRallyMsg.last.imageDataUrl
-          ? latestRallyMsg.last.text || 'Foto inviata'
-          : latestRallyMsg.last.text;
-        setChatBanner({
-          id: `BN-${Date.now()}`,
-          title: `${latestRallyMsg.tripTitle} • ${latestRallyMsg.last.author}`,
-          body: preview
-        });
-        triggerChatNotification(
-          `${latestRallyMsg.tripTitle} • ${latestRallyMsg.last.author}`,
-          preview,
-          `racingservice-trip-${latestRallyMsg.tripId}`
-        );
+    };
+    collect('general', data.generalChat || [], 'Chat', true);
+    Object.entries(data.rallyChats || {}).forEach(([tripId, chat]) => {
+      const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
+      const trip = (data.trips || []).find(t => t.id === tripId);
+      collect(`trip:${tripId}`, msgs, getTripTitle(trip),
+        isUserParticipantInTripChat(trip, msgs, currentUser.name));
+    });
+    let previous = chatNotifSeenRef.current?.key === key ? chatNotifSeenRef.current.seen : null;
+    try {
+      const stored = JSON.parse(localStorage.getItem(key) || 'null');
+      if (Array.isArray(stored) && stored.every(x => typeof x === 'string')) {
+        previous = new Set([...(previous || []), ...stored]);
       }
-    }
-
-    prevGeneralLenRef.current = currentGeneral.length;
-    prevRallyCountsRef.current = currentRallyCounts;
-  }, [data.generalChat, data.rallyChats, data.trips, currentUser?.name, notificationsMuted]);
+    } catch { /* Storage unavailable: retain in-memory tracking. */ }
+    const me = normalizeLabel(currentUser.name).toLowerCase();
+    const fresh = previous === null ? [] : entries.filter(e =>
+      !previous.has(e.key) && e.eligible && normalizeLabel(e.msg.author).toLowerCase() !== me);
+    const seen = new Set([...(previous || []), ...entries.map(e => e.key)]);
+    chatNotifSeenRef.current = { key, seen };
+    try { localStorage.setItem(key, JSON.stringify([...seen])); } catch { /* In-memory fallback. */ }
+    if (notificationsMuted || fresh.length === 0) return;
+    const last = fresh[fresh.length - 1];
+    const msg = last.msg;
+    const title = fresh.length > 1 ? 'RacingService Hub • Chat' : `${last.title} • ${msg.author}`;
+    const body = fresh.length > 1 ? `${fresh.length} nuovi messaggi nelle chat` : msg.audioDataUrl
+      ? `Messaggio vocale (${formatVoiceDuration(msg.audioDuration)})`
+      : msg.imageDataUrl ? msg.text || 'Foto inviata' : msg.text;
+    setChatBanner({ id: `BN-${Date.now()}`, title, body });
+    triggerChatNotification(title, body, fresh.length > 1 ? 'racingservice-chat-summary' :
+      last.channel === 'general' ? 'racingservice-general-chat' : `racingservice-trip-${last.channel.slice(5)}`);
+  }, [data.generalChat, data.rallyChats, data.trips, currentUser?.id, currentUser?.name, notificationsMuted]);
 
   useEffect(() => {
     if (!chatBanner) return;
@@ -2861,50 +2715,22 @@ function RacingServiceHubApp() {
   };
 
   const handleDeleteCurrentAccount = () => {
-    if (!activeProfileAccount) return;
-    const targetId = activeProfileAccount.id;
-    const targetName = String(activeProfileAccount.name || '').toLowerCase();
-
-    setData((prev) => ({
-      ...prev,
-      operators: (prev.operators || []).filter(
-        (o) => o.id !== targetId && o.name.toLowerCase() !== targetName
-      )
-    }));
-
     setConfirmDeleteAccount(false);
-    setCurrentUser(null);
-    showToast('Account eliminato');
+    showToast('Eliminazione account sospesa in questa anteprima.');
   };
-
-  const handleChangePassword = (e) => {
+  const handleChangePassword = async (e) => {
     e.preventDefault();
-    setPasswordFeedback(null);
-    if (!activeProfileAccount) return;
-    const trimmed = newPasswordInput.trim();
-    const trimmedConfirm = confirmNewPasswordInput.trim();
-    if (trimmed.length < 4) {
-      setPasswordFeedback({
-        type: 'error',
-        text: 'Inserisci una nuova password di almeno 4 caratteri.'
-      });
-      return;
+    const p = newPasswordInput;
+    if (p !== confirmNewPasswordInput || !/^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^a-zA-Z0-9\s]).{8,}$/.test(p)) {
+      setPasswordFeedback({type:'error',text:'Le password devono coincidere: almeno 8 caratteri, maiuscola, minuscola, numero e simbolo.'}); return;
     }
-    if (trimmed !== trimmedConfirm) {
-      setPasswordFeedback({
-        type: 'error',
-        text: 'Le due password non coincidono.'
-      });
-      return;
-    }
-    handleUpdateProfileField('password', trimmed);
-    setNewPasswordInput('');
-    setConfirmNewPasswordInput('');
-    setPasswordFeedback({
-      type: 'success',
-      text: 'Password aggiornata correttamente.'
-    });
-    showToast('Password aggiornata');
+    try {
+      const c = await getFirebaseClient();
+      if (!c?.auth.currentUser) throw new Error('Accesso richiesto');
+      await c.updatePassword(c.auth.currentUser,p);
+      setNewPasswordInput(''); setConfirmNewPasswordInput('');
+      setPasswordFeedback({type:'success',text:'Password Firebase aggiornata.'});
+    } catch (err) {setPasswordFeedback({type:'error',text:'Cambio non riuscito. Esci e accedi nuovamente prima di riprovare.'});}
   };
 
   const addOptionToList = (listKey, rawValue) => {
@@ -3019,6 +2845,7 @@ function RacingServiceHubApp() {
       testLocation: defaultTestLoc,
       championship: defaultChamp,
       isClosed: false,
+      hasBeenClosed: false,
       closedAt: '',
       teamBlocks: [
         {
@@ -3361,7 +3188,7 @@ function RacingServiceHubApp() {
       return {
         ...prev,
         trips: (prev.trips || []).map((t) =>
-          t.id === tripId ? { ...t, isClosed: true, closedAt: closedTimestamp } : t
+          t.id === tripId ? { ...t, isClosed: true, hasBeenClosed: true, closedAt: closedTimestamp } : t
         ),
         rallyChats: {
           ...(prev.rallyChats || {}),
@@ -3424,43 +3251,38 @@ function RacingServiceHubApp() {
     showToast('Report riaperto e riportato in Rally & Report');
   };
 
-  const handleDeleteReport = (tripId) => {
-    if (!currentUser || !tripId) return;
-    const targetTrip = (data.trips || []).find((t) => t.id === tripId);
-    const me = normalizeLabel(currentUser.name).toLowerCase();
-    const isOwner =
-      targetTrip &&
-      (normalizeLabel(targetTrip.operatorName).toLowerCase() === me ||
-        normalizeLabel(targetTrip.secondOperatorName).toLowerCase() === me);
-    if (!isOwner) {
-      showToast('Solo gli operatori assegnati alla trasferta possono eliminare il report');
-      return;
-    }
-
-    const nextOpenTrips = (data.trips || []).filter((t) => t.id !== tripId && !t.isClosed);
-    const fallbackOpenId = nextOpenTrips[0]?.id || '';
-
-    setData((prev) => {
-      const remainingTrips = (prev.trips || []).filter((t) => t.id !== tripId);
-      const nextRallyChats = { ...(prev.rallyChats || {}) };
-      delete nextRallyChats[tripId];
-      const nextComments = (prev.reportComments || []).filter((c) => c.tripId !== tripId);
-      return {
-        ...prev,
-        trips: remainingTrips,
-        rallyChats: nextRallyChats,
-        reportComments: nextComments
-      };
-    });
-
-    if (selectedTripId === tripId) {
-      setSelectedTripId(fallbackOpenId);
-    }
-    if (inspectClosedTripId === tripId) {
-      setInspectClosedTripId(null);
-    }
-    setConfirmDeleteTripId(null);
-    showToast('Report eliminato');
+  const canDeleteReport = trip => Boolean(currentUser && trip && (currentUser.accessRole === 'admin' || (trip.hasBeenClosed === false && !trip.isClosed && !trip.closedAt && [trip.operatorName,trip.secondOperatorName].some(n => normalizeLabel(n).toLowerCase() === normalizeLabel(currentUser.name).toLowerCase()))));
+  const [deletedReports,setDeletedReports] = useState(null);
+  const [deletedPage,setDeletedPage] = useState('');
+  const [reportActionBusy,setReportActionBusy] = useState(false);
+  const reportApi = async (action,body) => {
+    const c=await getFirebaseClient();
+    if(!c?.auth.currentUser) throw Error('Accesso richiesto');
+    const r=await fetch('/api/reports/'+action,{method:'POST',headers:{Authorization:'Bearer '+await c.auth.currentUser.getIdToken(),'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();if(!r.ok)throw Error(d.error);return d;
+  };
+  const loadDeletedReports = async (pageToken='') => {
+    try {const d=await reportApi('list',{pageToken});setDeletedReports(d.items);setDeletedPage(d.nextPageToken);}catch(e){showToast(e.message);}
+  };
+  const changeReportArchive = async (action,id,confirmation) => {
+    if(!sessionAllowedRef.current || saveBusyRef.current || JSON.stringify(dataRef.current)!==cleanDraftRef.current){showToast('Attendi il salvataggio delle modifiche');return;}
+    const epoch=sessionEpochRef.current;
+    saveBusyRef.current=true;setSaveBusy(true);setReportActionBusy(true);
+    try {
+      const d=await reportApi(action,{id,confirmation,base:archiveBaseRef.current});
+      if(epoch!==sessionEpochRef.current)return;
+      if(JSON.stringify(dataRef.current)!==cleanDraftRef.current)throw Error('Operazione eseguita: modifiche locali conservate, verificare archivio');
+      const loaded=normalizeLoadedData(JSON.parse(d.payload));
+      archiveBaseRef.current=d.payload;cleanDraftRef.current=JSON.stringify(loaded);dataRef.current=loaded;setData(loaded);failedDraftRef.current=null;
+      if(action==='delete'){if(selectedTripId===id)setSelectedTripId(loaded.trips.find(t=>!t.isClosed)?.id||'');if(inspectClosedTripId===id)setInspectClosedTripId(null);setConfirmDeleteTripId(null);}
+      setArchiveCheck(action==='delete'?'Report eliminato con backup':'Report ripristinato');
+      if(currentUser.accessRole==='admin'&&deletedReports!==null)await loadDeletedReports();
+    }catch(e){setArchiveCheck(e.message);showToast(e.message);}finally{saveBusyRef.current=false;setSaveBusy(false);setReportActionBusy(false);}
+  };
+  const handleDeleteReport = tripId => {
+    if(!canDeleteReport(data.trips.find(t=>t.id===tripId)))return;
+    if(window.prompt('Conferma definitiva: digita ELIMINA. Verrà conservato un backup completo.')!=='ELIMINA')return;
+    changeReportArchive('delete',tripId,'ELIMINA');
   };
 
   const handleDownloadClosedRallyChat = (trip) => {
@@ -3815,55 +3637,7 @@ function RacingServiceHubApp() {
   };
 
   // Forza un riallineamento manuale con il cloud (se disponibile) e con lo stato locale su swipe verso il basso
-  const handlePullToRefresh = async () => {
-    if (isPullRefreshing) return;
-    setIsPullRefreshing(true);
-    try {
-      const client = cloudClientRef.current || (await getFirebaseClient());
-      if (client && typeof client.getDoc === 'function') {
-        cloudClientRef.current = client;
-        const docRef = client.doc(client.db, ...SHARED_STATE_DOC_PATH);
-        const snap = await client.getDoc(docRef);
-        if (snap.exists()) {
-          const rawPayload = snap.data()?.payload;
-          if (typeof rawPayload === 'string' && rawPayload.length > 0) {
-            lastRemoteSnapshotJsonRef.current = rawPayload;
-            const parsed = normalizeLoadedData(JSON.parse(rawPayload));
-            isApplyingRemoteRef.current = true;
-            setData(() => parsed);
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-            } catch (e) {
-              // Ignora errori localStorage
-            }
-            setCloudReady(true);
-            setCloudStatus('Sincronizzato');
-            showToast('Dati aggiornati in tempo reale');
-          } else {
-            showToast('Dati già allineati');
-          }
-        } else {
-          showToast('Dati già allineati');
-        }
-      } else {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          const parsed = normalizeLoadedData(JSON.parse(saved));
-          setData(() => parsed);
-        }
-        showToast('Dati aggiornati');
-      }
-    } catch (err) {
-      console.error('Errore durante il pull-to-refresh:', err);
-      showToast('Aggiornamento completato');
-    } finally {
-      setTimeout(() => {
-        setIsPullRefreshing(false);
-        setPullOffset(0);
-        pullDistanceRef.current = 0;
-      }, 280);
-    }
-  };
+  const handlePullToRefresh = async () => { showToast('Test in sola lettura: rientra per aggiornare i dati.'); };
 
   useEffect(() => {
     const onTouchStart = (e) => {
@@ -3921,12 +3695,130 @@ function RacingServiceHubApp() {
     };
   }, [isPullRefreshing]);
 
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let client;
+      try {
+        client = await getFirebaseClient();
+        if (!client?.auth.currentUser) return;
+        const uid = client.auth.currentUser.uid;
+        const member = (await client.getDocFromServer(client.doc(client.db, 'hub_users', uid))).data();
+        if (!member || member.active !== true || member.deleted === true || member.pendingApproval === true || member.mustChangePassword !== false || !['admin','operator'].includes(member.role)) throw Error('Sessione non autorizzata');
+        const snap = await client.getDocFromServer(client.doc(client.db, ...SHARED_STATE_DOC_PATH));
+        const payload = snap.data()?.payload;
+        const raw = JSON.parse(payload);
+        const account = raw.operators.find(o => o.id === member.operatorId);
+        if (!account || client.auth.currentUser?.uid !== uid) throw Error('Profilo non disponibile');
+        if (cancelled) return;
+        const loaded = normalizeLoadedData(raw);
+        archiveBaseRef.current = payload;
+        cleanDraftRef.current = JSON.stringify(loaded);
+        dataRef.current = loaded;
+        setData(loaded);
+        setCurrentUser({...account, accessRole: member.role, email: client.auth.currentUser.email || member.email || ''});
+        setSelectedOperatorName(account.name);
+      } catch (error) {
+        if (!cancelled && client) await client.signOut(client.auth).catch(()=>{});
+      } finally { if (!cancelled) setRestoringSession(false); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false, unsubscribe, revoked = false;
+    sessionAllowedRef.current = false;
+    const revoke = async client => {
+      if (cancelled || revoked) return;
+      revoked = true;
+      sessionAllowedRef.current = false;
+      sessionEpochRef.current++;
+      archiveBaseRef.current = null;
+      cleanDraftRef.current = null;
+      failedDraftRef.current = null;
+      dataRef.current = INITIAL_DATA;
+      setData(INITIAL_DATA);
+      setCurrentUser(null);
+      setArchiveCheck('');
+      await client.signOut(client.auth).catch(()=>{});
+      window.location.reload();
+    };
+    getFirebaseClient().then(client => {
+      if (cancelled || !client) return;
+      const uid = client.auth.currentUser?.uid;
+      if (!uid) { void revoke(client); return; }
+      unsubscribe = client.onSnapshot(client.doc(client.db, 'hub_users', uid), {includeMetadataChanges:true}, snap => {
+        if (cancelled || revoked) return;
+        if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) { sessionAllowedRef.current = false; return; }
+        const member = snap.data();
+        if (!member || member.active !== true || member.deleted === true || member.pendingApproval === true || member.mustChangePassword !== false || member.operatorId !== currentUser.id || member.role !== currentUser.accessRole) {
+          void revoke(client); return;
+        }
+        sessionAllowedRef.current = true;
+        setSaveRetry(n=>n+1);
+      }, () => { void revoke(client); });
+    });
+    return () => { cancelled = true; sessionAllowedRef.current = false; unsubscribe?.(); };
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser || saveBusy) return;
+    let cancelled = false, unsubscribe;
+    getFirebaseClient().then(client => {
+      if (cancelled || !client) return;
+      unsubscribe = client.onSnapshot(client.doc(client.db, ...SHARED_STATE_DOC_PATH), {includeMetadataChanges:true}, snap => {
+        if (cancelled || saveBusyRef.current || snap.metadata.fromCache || snap.metadata.hasPendingWrites || !snap.exists()) return;
+        const payload = snap.data().payload;
+        if (payload === archiveBaseRef.current) return;
+        try {
+          const loaded = normalizeLoadedData(JSON.parse(payload));
+          if (JSON.stringify(dataRef.current) !== cleanDraftRef.current) {
+            setArchiveCheck('Aggiornamento remoto in attesa: modifiche locali conservate. Non ricaricare prima di averle copiate.');
+            return;
+          }
+          archiveBaseRef.current = payload;
+          cleanDraftRef.current = JSON.stringify(loaded);
+          dataRef.current = loaded;
+          setData(loaded);
+          setArchiveCheck('Archivio aggiornato dal server.');
+        } catch { setArchiveCheck('Aggiornamento remoto non valido.'); }
+      }, () => { if (!cancelled) setArchiveCheck('Sincronizzazione non disponibile.'); });
+    });
+    return () => { cancelled = true; unsubscribe?.(); };
+  }, [currentUser, saveBusy]);
+
+  useEffect(() => {
+    if (!currentUser || saveBusy || !archiveBaseRef.current || import.meta.env.VITE_ENABLE_TRIP_WRITE !== 'true') return;
+    const serialized = JSON.stringify(data);
+    if (serialized === cleanDraftRef.current || serialized === failedDraftRef.current) return;
+    setArchiveCheck('Modifiche in attesa di salvataggio…');
+    const timer = setTimeout(saveArchiveDraft, 900);
+    return () => clearTimeout(timer);
+  }, [data, currentUser, saveBusy, saveRetry]);
+
+  useEffect(() => {
+    const warn = event => {
+      if (saveBusyRef.current || (cleanDraftRef.current && JSON.stringify(dataRef.current) !== cleanDraftRef.current)) {
+        event.preventDefault(); event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+
+  if (restoringSession) return <div className="min-h-screen flex items-center justify-center">Verifica sessione…</div>;
+
   if (!currentUser) {
     return (
       <>
         <LoginScreen
-          operators={data.operators || []}
-          onLogin={(user) => {
+          onLogin={(user, raw, payload) => {
+            archiveBaseRef.current = payload; setArchiveCheck('');
+            const loaded = normalizeLoadedData(raw);
+            cleanDraftRef.current = JSON.stringify(loaded);
+            dataRef.current = loaded;
+            setData(loaded);
             setCurrentUser(user);
             setSelectedOperatorName(user.name);
             setActiveTab('rally');
@@ -4008,6 +3900,12 @@ function RacingServiceHubApp() {
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-100 text-slate-900 flex flex-col">
+      <div role="status" className="bg-amber-100 text-amber-950 text-xs font-bold p-3 text-center">ANTEPRIMA LOCALE — le modifiche a report e profili non vengono salvate e si perdono all'uscita. Non usare per il lavoro operativo.</div>
+      <div className="bg-white border-b p-2 text-center text-xs"><p role="status">{archiveCheck || 'Ambiente TEST'}</p>{!saveBusy && archiveCheck.startsWith('Non salvato:') && <button type="button" className="underline" onClick={()=>{failedDraftRef.current=null;setSaveRetry(n=>n+1);}}>Riprova salvataggio</button>}</div>
+      {currentUser?.accessRole === 'admin' && <AdminAccounts getClient={getFirebaseClient} />}
+      {currentUser?.accessRole === 'admin' && <section className="bg-white border-b p-3 text-xs space-y-2"><button className="rounded-xl bg-slate-900 text-white px-3 py-2 font-bold" onClick={()=>deletedReports===null?loadDeletedReports():setDeletedReports(null)}>{deletedReports===null?'Report eliminati':'Chiudi report eliminati'}</button>{deletedReports!==null&&<><button className="underline ml-3" onClick={()=>loadDeletedReports()}>Aggiorna</button>{deletedReports.length===0&&<p>Nessun backup presente.</p>}{deletedReports.map(b=><div key={b.id} className="border rounded-xl p-3"><strong>{b.title}</strong> · {b.deletedAt} · {b.deletedBy}<button className="ml-3 underline" disabled={saveBusy} onClick={()=>{if(window.confirm('Ripristinare il report e le conversazioni?'))changeReportArchive('restore',b.id,'RIPRISTINA');}}>Ripristina</button></div>)}{deletedPage&&<button className="underline" onClick={()=>loadDeletedReports(deletedPage)}>Pagina successiva</button>}</>}</section>}
+      {reportActionBusy&&<div role="status" className="fixed inset-0 z-[9999] bg-black/50 flex items-center justify-center"><div className="bg-white rounded-xl p-5">Operazione protetta in corso…</div></div>}
+
       {(pullOffset > 0 || isPullRefreshing) && (
         <div
           style={{
@@ -4152,7 +4050,7 @@ function RacingServiceHubApp() {
             </button>
             <button
               type="button"
-              onClick={() => setCurrentUser(null)}
+              onClick={logout}
               className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1 shrink-0"
               title="Esci / Cambia account"
             >
@@ -4444,7 +4342,7 @@ function RacingServiceHubApp() {
                   <Download className="w-3.5 h-3.5 text-amber-400" />
                   <span>Scarica CSV</span>
                 </button>
-                {isTripOperator && (
+                {canDeleteReport(activeTrip) && (
                   <button
                     type="button"
                     onClick={() =>
@@ -4476,7 +4374,7 @@ function RacingServiceHubApp() {
               </div>
             )}
 
-            {isTripOperator && confirmDeleteTripId === activeTrip.id && (
+            {canDeleteReport(activeTrip) && confirmDeleteTripId === activeTrip.id && (
               <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="text-red-900 font-semibold">
                   Vuoi davvero eliminare il report <strong>{getTripTitle(activeTrip)}</strong>?
@@ -5630,7 +5528,7 @@ function RacingServiceHubApp() {
                       const chatCount = (data.rallyChats?.[trip.id]?.messages || []).length;
                       const isConfirming = confirmDeleteTripId === trip.id;
                       const me = normalizeLabel(currentUser?.name).toLowerCase();
-                      const canDeleteThisTrip =
+                      const canReopenThisTrip =
                         Boolean(me) &&
                         (normalizeLabel(trip.operatorName).toLowerCase() === me ||
                           normalizeLabel(trip.secondOperatorName).toLowerCase() === me);
@@ -5640,7 +5538,7 @@ function RacingServiceHubApp() {
                             trip={trip}
                             rowsCount={rowsCount}
                             chatCount={chatCount}
-                            canReopen={canDeleteThisTrip}
+                            canReopen={canReopenThisTrip}
                             onDownloadPDF={() => {
                               downloadReportPDF(trip);
                               showToast('Report scaricato in PDF');
@@ -5656,7 +5554,7 @@ function RacingServiceHubApp() {
                               setActiveTab('rally');
                             }}
                           />
-                          {canDeleteThisTrip && (
+                          {canDeleteReport(trip) && (
                             <div className="flex justify-end px-1">
                               {!isConfirming ? (
                                 <button
@@ -6344,391 +6242,16 @@ function RacingServiceHubApp() {
         {activeTab === 'profile' && draftProfile && (
           <div className="max-w-3xl mx-auto space-y-6">
             <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-amber-500" />
-                  <h2 className="text-sm font-black uppercase tracking-wide text-slate-900">
-                    Cassaforte Cifrata End-to-End (AES-GCM 256-bit)
-                  </h2>
-                </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                    vaultKey
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {vaultKey ? 'Cifratura Attiva' : 'Chiave Non Impostata'}
-                </span>
+              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+                <Users className="w-4 h-4 text-amber-500" />
+                <h2 className="text-sm font-black uppercase tracking-wide text-slate-900">Profilo operatore</h2>
               </div>
-
-              <p className="text-xs text-slate-600 leading-relaxed">
-                I dati anagrafici, le password e le foto dei documenti d&apos;identità vengono cifrati
-                localmente nel browser con <strong>AES-GCM-256</strong> prima di essere inviati al
-                database cloud. Anche in caso di accesso al database esterno, i documenti restano
-                illeggibili senza questa chiave segreta.
-              </p>
-
-              {vaultUnlockError && (
-                <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
-                  {vaultUnlockError}
-                </div>
-              )}
-
-              {vaultKey ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
-                  <span className="font-semibold text-emerald-900">
-                    La chiave di cifratura è attiva per questa sessione: ogni modifica ai dati
-                    personali o ai documenti viene salvata cifrata.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleLockVault}
-                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold shrink-0"
-                  >
-                    Blocca Cassaforte
-                  </button>
-                </div>
-              ) : (
-                <form
-                  onSubmit={handleUnlockVault}
-                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-                >
-                  <input
-                    type="password"
-                    value={vaultKeyInput}
-                    onChange={(e) => setVaultKeyInput(e.target.value)}
-                    placeholder="Inserisci chiave segreta del team (min. 4 caratteri)..."
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black shrink-0"
-                  >
-                    Attiva / Sblocca Cifratura
-                  </button>
-                </form>
-              )}
-            </section>
-
-            <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <Users className="w-4 h-4 text-amber-500" />
-                  <h2 className="text-sm font-black uppercase tracking-wide text-slate-900">
-                    Dati Personali &amp; Documenti Operatore
-                  </h2>
-                </div>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-900 text-amber-400">
-                  {draftProfile.role}
-                </span>
-              </div>
-
-              {profileSaveFeedback && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
-                  {profileSaveFeedback}
-                </div>
-              )}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Nome e Cognome
-                  </label>
-                  <input
-                    type="text"
-                    value={draftProfile.name || ''}
-                    onChange={(e) =>
-                      setDraftProfile((prev) => ({ ...prev, name: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Mansione / Ruolo
-                  </label>
-                  <input
-                    type="text"
-                    value={draftProfile.role || ''}
-                    onChange={(e) =>
-                      setDraftProfile((prev) => ({ ...prev, role: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:border-amber-500 outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Data di Nascita
-                  </label>
-                  <input
-                    type="date"
-                    value={draftProfile.birthDate || ''}
-                    onChange={(e) =>
-                      setDraftProfile((prev) => ({ ...prev, birthDate: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Luogo di Nascita
-                  </label>
-                  <input
-                    type="text"
-                    value={draftProfile.birthPlace || ''}
-                    onChange={(e) =>
-                      setDraftProfile((prev) => ({ ...prev, birthPlace: e.target.value }))
-                    }
-                    placeholder="Comune e Provincia"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Indirizzo di Residenza
-                  </label>
-                  <input
-                    type="text"
-                    value={draftProfile.residenceAddress || ''}
-                    onChange={(e) =>
-                      setDraftProfile((prev) => ({ ...prev, residenceAddress: e.target.value }))
-                    }
-                    placeholder="Via/Piazza, Civico, CAP, Città (PR)"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
-                  />
-                </div>
-
-                <div className="sm:col-span-2 space-y-2">
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                    Documento Principale (Carta d&apos;Identità / Passaporto)
-                  </label>
-                  <input
-                    type="text"
-                    value={draftProfile.mainDocument || ''}
-                    onChange={(e) =>
-                      setDraftProfile((prev) => ({ ...prev, mainDocument: e.target.value }))
-                    }
-                    placeholder="Numero documento, ente rilasciante e data scadenza"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-amber-500 outline-none"
-                  />
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-amber-50 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer">
-                      <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
-                      <span>
-                        {draftProfile.mainDocumentPhoto
-                          ? 'Sostituisci Foto Documento'
-                          : 'Carica Foto Documento'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = '';
-                          readImageAsDataUrl(f, (imgUrl) =>
-                            setDraftProfile((prev) => ({
-                              ...prev,
-                              mainDocumentPhoto: imgUrl
-                            }))
-                          );
-                        }}
-                      />
-                    </label>
-
-                    {draftProfile.mainDocumentPhoto && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraftProfile((prev) => ({ ...prev, mainDocumentPhoto: '' }))
-                        }
-                        className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold"
-                      >
-                        Rimuovi Foto
-                      </button>
-                    )}
-                  </div>
-
-                  {draftProfile.mainDocumentPhoto && (
-                    <div className="pt-1 flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleOpenPhotoViewer(
-                            draftProfile.mainDocumentPhoto,
-                            'documento_principale.png'
-                          )
-                        }
-                        className="block text-left"
-                        title="Apri foto ingrandita"
-                      >
-                        <img
-                          src={draftProfile.mainDocumentPhoto}
-                          alt="Foto documento principale"
-                          className="max-h-40 rounded-xl border border-slate-200 object-contain bg-slate-50"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          downloadSingleImage(
-                            draftProfile.mainDocumentPhoto,
-                            'documento_principale.png'
-                          );
-                          showToast('Foto documento salvata');
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold flex items-center gap-1"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Salva Foto</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                {[["Nome e cognome", activeProfileAccount?.name], ["Qualifica professionale", activeProfileAccount?.role], ["E-mail", currentUser.email], ["Ruolo account", currentUser.accessRole === 'admin' ? 'Amministratore' : 'Operatore'], ["Stato account", 'Attivo']].map(([label,value]) => (
+                  <div key={label}><p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">{label}</p><p className="text-sm font-semibold text-slate-900 break-all">{value || 'Non disponibile'}</p></div>
+                ))}
               </div>
-
-              <div className="flex justify-end pt-2">
-                <button
-                  type="button"
-                  onClick={handleSaveProfileDetails}
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-sm"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Salva Dati Personali</span>
-                </button>
-              </div>
-            </section>
-
-            <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-              <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-sm font-black uppercase tracking-wide text-slate-900">
-                  Altri Documenti e Abilitazioni
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Patente, tessera sanitaria, licenze sportive, passaporto o certificati medici,
-                  con possibilità di allegare la foto del documento.
-                </p>
-              </div>
-
-              <form
-                onSubmit={handleAddExtraDocument}
-                className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200"
-              >
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={newExtraDocName}
-                    onChange={(e) => setNewExtraDocName(e.target.value)}
-                    placeholder="Es. Patente B n. AB123456 - Scad. 10/2030"
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:border-amber-500 outline-none"
-                  />
-                  <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-50 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer shrink-0">
-                    <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
-                    <span>{newExtraDocPhoto ? 'Foto Pronta' : 'Allega Foto'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.target.value = '';
-                        readImageAsDataUrl(f, (imgUrl) => setNewExtraDocPhoto(imgUrl));
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-black flex items-center justify-center gap-1.5 shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Aggiungi</span>
-                  </button>
-                </div>
-
-                {newExtraDocPhoto && (
-                  <div className="flex items-center gap-3 pt-1">
-                    <img
-                      src={newExtraDocPhoto}
-                      alt="Anteprima nuovo documento"
-                      className="w-16 h-16 rounded-lg object-cover border border-slate-300 bg-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setNewExtraDocPhoto('')}
-                      className="text-xs font-bold text-red-600 hover:text-red-800"
-                    >
-                      Rimuovi foto selezionata
-                    </button>
-                  </div>
-                )}
-              </form>
-
-              {(draftProfile.extraDocuments || []).length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  Nessun documento aggiuntivo registrato.
-                </p>
-              ) : (
-                <ul className="space-y-2.5 text-xs">
-                  {(draftProfile.extraDocuments || []).map((docItem, idx) => {
-                    const isObj = docItem && typeof docItem === 'object';
-                    const docLabel = isObj ? docItem.label : String(docItem);
-                    const docPhoto = isObj ? docItem.photoDataUrl : '';
-                    return (
-                      <li
-                        key={isObj ? docItem.id || idx : `${docLabel}-${idx}`}
-                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-800">{docLabel}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveExtraDocument(idx)}
-                            className="text-slate-400 hover:text-red-600 p-1"
-                            title="Rimuovi documento"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        {docPhoto && (
-                          <div className="flex items-center gap-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenPhotoViewer(docPhoto, `documento_${idx + 1}.png`)
-                              }
-                              className="block text-left"
-                              title="Apri foto ingrandita"
-                            >
-                              <img
-                                src={docPhoto}
-                                alt={docLabel}
-                                className="max-h-36 rounded-lg border border-slate-200 object-contain bg-white"
-                              />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                downloadSingleImage(docPhoto, `documento_${idx + 1}.png`);
-                                showToast('Foto documento salvata');
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Salva Foto</span>
-                            </button>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+              <p className="text-xs text-slate-500">Per modificare i dati del profilo contatta l’amministratore.</p>
             </section>
 
             <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
@@ -6761,7 +6284,7 @@ function RacingServiceHubApp() {
                       type="password"
                       value={newPasswordInput}
                       onChange={(e) => setNewPasswordInput(e.target.value)}
-                      placeholder="Minimo 4 caratteri..."
+                      placeholder="Minimo 8 caratteri..."
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:border-amber-500 outline-none"
                     />
                   </div>
@@ -6787,53 +6310,7 @@ function RacingServiceHubApp() {
               </form>
             </section>
 
-            <section className="bg-white rounded-2xl border border-red-200 p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-black uppercase tracking-wide text-red-700">
-                    Eliminazione Account
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Rimuove il tuo profilo operatore dall&apos;elenco degli account di accesso.
-                  </p>
-                </div>
-                {!confirmDeleteAccount && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteAccount(true)}
-                    className="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Elimina Account</span>
-                  </button>
-                )}
-              </div>
 
-              {confirmDeleteAccount && (
-                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <span className="font-semibold text-red-900">
-                    Confermi di voler eliminare definitivamente l&apos;account{' '}
-                    <strong>{activeProfileAccount?.name}</strong>?
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleDeleteCurrentAccount}
-                      className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black"
-                    >
-                      Sì, Elimina Account
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteAccount(false)}
-                      className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold"
-                    >
-                      Annulla
-                    </button>
-                  </div>
-                </div>
-              )}
-            </section>
           </div>
         )}
       </main>

@@ -22,3 +22,22 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+.dev.vars*
+.wrangler/
+
+.env*
+*.pem
+*.key
+*service-account*.json
+
+.dev.vars*
+.env*
+
+# Backup e credenziali riservate
+*backup*
+*BACKUP*
+*firebase-adminsdk*
+*secrets*
+*.zip
+LEGGIMI_TEST.txt
