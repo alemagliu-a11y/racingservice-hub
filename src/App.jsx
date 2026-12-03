@@ -2011,7 +2011,7 @@ function RacingServiceHubApp() {
     } finally { saveBusyRef.current = false; setSaveBusy(false); }
   };
   const [cloudReady, setCloudReady] = useState(false);
-  const [cloudStatus, setCloudStatus] = useState('Test — sola lettura');
+  const [cloudStatus, setCloudStatus] = useState('Connessione in verifica');
   const isApplyingRemoteRef = useRef(false);
   const lastRemoteSnapshotJsonRef = useRef('');
   const cloudClientRef = useRef(null);
@@ -3900,8 +3900,7 @@ function RacingServiceHubApp() {
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-100 text-slate-900 flex flex-col">
-      <div role="status" className="bg-amber-100 text-amber-950 text-xs font-bold p-3 text-center">ANTEPRIMA LOCALE — le modifiche a report e profili non vengono salvate e si perdono all'uscita. Non usare per il lavoro operativo.</div>
-      <div className="bg-white border-b p-2 text-center text-xs"><p role="status">{archiveCheck || 'Ambiente TEST'}</p>{!saveBusy && archiveCheck.startsWith('Non salvato:') && <button type="button" className="underline" onClick={()=>{failedDraftRef.current=null;setSaveRetry(n=>n+1);}}>Riprova salvataggio</button>}</div>
+      <div className="bg-white border-b p-2 text-center text-xs"><p role="status">{archiveCheck || 'Verifica archivio in corso'}</p>{!saveBusy && archiveCheck.startsWith('Non salvato:') && <button type="button" className="underline" onClick={()=>{failedDraftRef.current=null;setSaveRetry(n=>n+1);}}>Riprova salvataggio</button>}</div>
       {currentUser?.accessRole === 'admin' && <AdminAccounts getClient={getFirebaseClient} />}
       {currentUser?.accessRole === 'admin' && <section className="bg-white border-b p-3 text-xs space-y-2"><button className="rounded-xl bg-slate-900 text-white px-3 py-2 font-bold" onClick={()=>deletedReports===null?loadDeletedReports():setDeletedReports(null)}>{deletedReports===null?'Report eliminati':'Chiudi report eliminati'}</button>{deletedReports!==null&&<><button className="underline ml-3" onClick={()=>loadDeletedReports()}>Aggiorna</button>{deletedReports.length===0&&<p>Nessun backup presente.</p>}{deletedReports.map(b=><div key={b.id} className="border rounded-xl p-3"><strong>{b.title}</strong> · {b.deletedAt} · {b.deletedBy}<button className="ml-3 underline" disabled={saveBusy} onClick={()=>{if(window.confirm('Ripristinare il report e le conversazioni?'))changeReportArchive('restore',b.id,'RIPRISTINA');}}>Ripristina</button></div>)}{deletedPage&&<button className="underline" onClick={()=>loadDeletedReports(deletedPage)}>Pagina successiva</button>}</>}</section>}
       {reportActionBusy&&<div role="status" className="fixed inset-0 z-[9999] bg-black/50 flex items-center justify-center"><div className="bg-white rounded-xl p-5">Operazione protetta in corso…</div></div>}
