@@ -1693,7 +1693,7 @@ function LoginScreen({ onLogin, onRegisterAccount }) {
 
           {mode === 'login' ? (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
-              <p className="text-xs font-bold text-amber-700">Ambiente di collaudo TEST</p>
+              
 
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
@@ -3637,7 +3637,7 @@ function RacingServiceHubApp() {
   };
 
   // Forza un riallineamento manuale con il cloud (se disponibile) e con lo stato locale su swipe verso il basso
-  const handlePullToRefresh = async () => { showToast('Test in sola lettura: rientra per aggiornare i dati.'); };
+  const handlePullToRefresh = async () => { showToast('Rientra per aggiornare i dati.'); };
 
   useEffect(() => {
     const onTouchStart = (e) => {
